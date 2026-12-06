@@ -1,0 +1,10 @@
+{
+  "name": "artex-playwright-runtime",
+  "private": true,
+  "description": "Playwright MCP/CLI baked into the runtime image. Installed with npm ci from package-lock.json; regenerate the lock with scripts/lock-runtime-deps.sh playwright.",
+  "dependencies": {
+    "@playwright/cli": "0.1.25",
+    "@playwright/mcp": "0.0.86",
+    "playwright": "1.65.1"
+  }
+}

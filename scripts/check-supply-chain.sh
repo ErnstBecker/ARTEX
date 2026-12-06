@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Supply-chain policy check for the Dockerfiles (docs/docker-supply-chain.md, principle 8).
+#
+#   scripts/check-supply-chain.sh                 # every tracked Dockerfile
+#   scripts/check-supply-chain.sh path/Dockerfile # just these files
+#
+# Fails (exit 1) on:
+#   from-digest   FROM an image without @sha256:<64 hex> (stage names and scratch are fine)
+#   download-hash curl/wget that downloads, in a RUN with no sha256sum check
+#   pip-hashes    pip install without --require-hashes
+#   npm-ci        npm install / npm i / npm add / yarn add / pnpm add (only npm ci)
+#   apt-snapshot  apt-get/apt update|install in a stage that has not run apt-snapshot.sh
+#   apk           apk add (Alpine packages cannot be pinned; use the Debian snapshot)
+#   snapshot-arg  a Dockerfile using apt-snapshot.sh without one global
+#                 ARG DEBIAN_SNAPSHOT=YYYYMMDDTHHMMSSZ
+#   snapshot-copy egress-guard/apt-snapshot.sh differs from docker/apt-snapshot.sh
+#   snapshot-same the Dockerfiles do not all use the same DEBIAN_SNAPSHOT value
+#
+# Warns (no failure) on dynamic installers still scheduled for phase 3:
+# --install-all-deps and `playwright install`. curl/wget piped into a shell fails.
+#
+# It is a lexical check over logical instructions (continuation lines joined), so it
+# catches the patterns above, not every way of writing them. Review still applies.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "$#" -gt 0 ]; then
+  files=("$@")
+else
+  mapfile -t files < <(git ls-files | grep -E '(^|/)Dockerfile[^/]*$|\.Dockerfile$')
+fi
+[ "${#files[@]}" -gt 0 ] || { echo "no Dockerfiles found" >&2; exit 1; }
+
+fail=0
+for f in "${files[@]}"; do
+  out="$(awk -v FILE="$f" '
+    function report(kind, rule, msg) { printf "%s %s:%d [%s] %s\n", kind, FILE, start, rule, msg }
+    function short(s) { gsub(/[ \t]+/, " ", s); return length(s) > 110 ? substr(s, 1, 107) "..." : s }
+    # Commands in a shell line: split on ; && || | $( ` and drop leading keywords, so a
+    # package named curl or wget inside an apt-get install list is not a download.
+    function downloads(ins,    n, c, i, w, cmd, piped) {
+      sub(/^RUN[ \t]+(--[^ \t]+[ \t]+)*/, "", ins)
+      n = split(ins, c, /;|&&|\|\||\$\(|`|\{|\(/)
+      dl = 0; piped = 0
+      for (i = 1; i <= n; i++) {
+        cmd = c[i]; sub(/^[ \t]+/, "", cmd)
+        while (cmd ~ /^(then|do|else|if|!|exec|command|env)[ \t]/) sub(/^[a-z!]+[ \t]+/, "", cmd)
+        while (cmd ~ /^[A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]/) sub(/^[^ \t]+[ \t]+/, "", cmd)
+        if (cmd ~ /^wget([ \t]|$)/ || (cmd ~ /^curl[ \t]/ && cmd ~ /[ \t](-[a-zA-Z]*[oO]|--output|--remote-name)([ \t=]|$)|\|/)) dl = 1
+        if (cmd ~ /^(curl|wget)[ \t][^|]*\|[ \t]*(ba|da|z)?sh([ \t]|$)/) piped = 1
+      }
+      return dl + 2 * piped
+    }
+    function check(ins,    u, img, n, parts) {
+      u = toupper(ins)
+      if (u ~ /^FROM[ \t]/) {
+        stage++; snap[stage] = 0
+        n = split(ins, parts, /[ \t]+/); img = ""
+        for (i = 2; i <= n; i++) if (parts[i] !~ /^--/) { img = parts[i]; break }
+        if (img == "" ) return
+        if (tolower(img) == "scratch" || (img in stages)) { /* fine */ }
+        else if (img !~ /@sha256:[0-9a-f]{64}$/) report("FAIL", "from-digest", "FROM without @sha256 digest: " img)
+        for (i = 1; i < n; i++) if (toupper(parts[i]) == "AS") stages[parts[i+1]] = 1
+        return
+      }
+      if (stage == 0 && u ~ /^ARG[ \t]+DEBIAN_SNAPSHOT=/) {
+        snapargs++
+        if (ins !~ /^ARG[ \t]+DEBIAN_SNAPSHOT=[0-9]{8}T[0-9]{6}Z[ \t]*$/) report("FAIL", "snapshot-arg", "DEBIAN_SNAPSHOT must be YYYYMMDDTHHMMSSZ: " short(ins))
+        return
+      }
+      if (u !~ /^RUN[ \t]/) return
+      if (ins ~ /apt-snapshot\.sh/) { snap[stage] = 1; usesnap = 1 }
+      if (ins ~ /(^|[^a-z-])apt(-get)?[ \t]+([^;&|]*[ \t])?(update|install|upgrade|dist-upgrade)([ \t;]|$)/ && !snap[stage])
+        report("FAIL", "apt-snapshot", "apt used before apt-snapshot.sh in this stage: " short(ins))
+      if (ins ~ /(^|[^a-z])apk[ \t]+add([ \t]|$)/)
+        report("FAIL", "apk", "apk add cannot be pinned; use the Debian snapshot: " short(ins))
+      if (ins ~ /pip3?([0-9.]*)?[ \t]+install|-m[ \t]+pip[ \t]+install/ && ins !~ /--require-hashes/)
+        report("FAIL", "pip-hashes", "pip install without --require-hashes: " short(ins))
+      if (ins ~ /(^|[^a-z])npm[ \t]+(install|i|add|isntall)([ \t;&]|$)|(^|[^a-z])(yarn|pnpm)[ \t]+add([ \t]|$)/)
+        report("FAIL", "npm-ci", "only npm ci is allowed: " short(ins))
+      d = downloads(ins)
+      if (d % 2 == 1 && ins !~ /sha256sum/)
+        report("FAIL", "download-hash", "download without a sha256sum check: " short(ins))
+      if (d >= 2)
+        report("FAIL", "download-hash", "download piped into a shell: " short(ins))
+      if (ins ~ /--install-all-deps/)
+        report("WARN", "dynamic-installer", "bbot --install-all-deps installs unpinned dependencies (phase 3)")
+      if (ins ~ /playwright(-core)?[^;&|]*[ \t]install[ \t]/ || ins ~ /cli\.js"?[ \t]+install[ \t]/)
+        report("WARN", "dynamic-installer", "playwright install downloads browsers without a pinned hash (phase 3)")
+    }
+    BEGIN { stage = 0; buf = ""; snapargs = 0; usesnap = 0 }
+    {
+      line = $0
+      if (buf == "") {
+        if (line ~ /^[ \t]*(#|$)/) next
+        start = NR
+      } else if (line ~ /^[ \t]*#/) next
+      if (line ~ /\\[ \t]*$/) { sub(/\\[ \t]*$/, " ", line); buf = buf line; next }
+      buf = buf line
+      sub(/^[ \t]+/, "", buf)
+      check(buf); buf = ""
+    }
+    END {
+      if (buf != "") check(buf)
+      start = 1
+      if (usesnap && snapargs != 1) report("FAIL", "snapshot-arg", "expected exactly one global ARG DEBIAN_SNAPSHOT=..., found " snapargs)
+    }
+  ' "$f")"
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    grep -q '^FAIL ' <<<"$out" && fail=1
+  fi
+  printf 'checked %s\n' "$f"
+done
+
+# One snapshot instant for every image, so they all see the same Debian archive.
+mapfile -t snaps < <(sed -n 's/^ARG DEBIAN_SNAPSHOT=\([^ ]*\).*/\1/p' "${files[@]}" | sort -u)
+if [ "${#snaps[@]}" -gt 1 ]; then
+  echo "FAIL [snapshot-same] Dockerfiles use different DEBIAN_SNAPSHOT values: ${snaps[*]}"
+  fail=1
+elif [ "${#snaps[@]}" -eq 1 ]; then
+  echo "checked DEBIAN_SNAPSHOT=${snaps[0]} in every Dockerfile that sets it"
+fi
+
+if [ -f docker/apt-snapshot.sh ] && [ -f egress-guard/apt-snapshot.sh ] && [ "$#" -eq 0 ]; then
+  if cmp -s docker/apt-snapshot.sh egress-guard/apt-snapshot.sh; then
+    echo "checked egress-guard/apt-snapshot.sh is identical to docker/apt-snapshot.sh"
+  else
+    echo "FAIL egress-guard/apt-snapshot.sh:1 [snapshot-copy] differs from docker/apt-snapshot.sh"
+    fail=1
+  fi
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "supply-chain check: FAILED" >&2
+  exit 1
+fi
+echo "supply-chain check: OK"

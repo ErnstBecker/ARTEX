@@ -202,6 +202,18 @@ jobs:
       # scripts/benchmark/ exist.
       - run: bash scripts/test-bot-context.sh
 
+  # Supply-chain policy for the Dockerfiles (docs/docker-supply-chain.md, principle
+  # 8): digests on FROM, sha256 on downloads, pip --require-hashes, npm ci only, apt
+  # from the pinned snapshot. Cheap and path-independent, so it runs on every event.
+  supply-chain:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh
+      - run: bash scripts/check-supply-chain.sh
+
   web:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}

@@ -10,6 +10,11 @@
 # binaries job uses, so the image binary and the published release binary come from
 # one source.
 
+# apt resolves against snapshot.debian.org at this instant in every stage that installs
+# Debian packages (docker/apt-snapshot.sh). Bump deliberately: security fixes arrive
+# only when this moves. See docs/docker-supply-chain.md, "Bumping the Debian snapshot".
+ARG DEBIAN_SNAPSHOT=20261205T000000Z
+
 # ---------------------------------------------------------------- frontend ---
 # Pinned to the Node 22 line the CI/release workflows use. On the build platform
 # only; the frontend static export is architecture-independent.
@@ -94,7 +99,10 @@ ARG DALFOX_SHA256_AMD64=c11cfd2f8261973f0a2a2a1eba5a147ce77712a29acfa6343f9847fb
 ARG DALFOX_SHA256_ARM64=fd56b0b7da2d06868cd73b504f41d21314629feffcd5bdc97718db1c9dd2fa70
 ARG SQLMAP_VERSION=1.9.9
 ARG SQLMAP_COMMIT=cceda39208b5aad478de2c3f731df4239d9881f6
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG DEBIAN_SNAPSHOT
+RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
+    sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
+    && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git unzip \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
@@ -165,8 +173,13 @@ RUN set -eux; \
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
+ARG DEBIAN_SNAPSHOT
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The snapshot sources stay configured, so the later apt calls in this stage
+# (arm64 chromium, bbot's module deps, playwright --with-deps) use them too.
+RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
+    sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
+    && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \

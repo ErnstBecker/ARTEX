@@ -170,6 +170,58 @@ RUN set -eux; \
     echo "baked nuclei templates: $count"; \
     test "$count" -gt 10000
 
+# ------------------------------------------------------------------- node ---
+# Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,
+# Playwright requires >=20, and 20 is end-of-life. 22 matches the CI and release
+# workflows. Two independent checks, both must pass:
+#   1. the tarball's SHA-256 equals the digest pinned here (as at the tools stage);
+#   2. SHASUMS256.txt.asc carries a valid OpenPGP signature by one of the Node
+#      release keys pinned in docker/node/ (fingerprints in release-keys.list, keys
+#      in release-keys.asc), and the hash it lists for the tarball is the same one.
+# The hash is read only from the signed text that gpg emits, never from an unsigned
+# SHASUMS256.txt. The tarball is unpacked here and only the tree is copied into the
+# runtime stage, so gnupg never enters the runtime image.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS node-fetch
+ARG TARGETARCH
+ARG DEBIAN_SNAPSHOT
+ARG NODE_VERSION=22.23.4
+ARG NODE_SHA256_AMD64=1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce
+ARG NODE_SHA256_ARM64=6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b
+RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
+    sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
+    && apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl gnupg xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=docker/node,target=/keys \
+    set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) NODE_ARCH=x64; want="$NODE_SHA256_AMD64" ;; \
+      arm64) NODE_ARCH=arm64; want="$NODE_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    [ -n "$want" ] || { echo "no pinned digest for node $NODE_ARCH" >&2; exit 1; }; \
+    export GNUPGHOME=/tmp/gnupg; install -d -m 0700 "$GNUPGHOME"; \
+    grep -E '^[0-9A-F]{40}$' /keys/release-keys.list | sort > /tmp/pinned.fprs; \
+    gpg --batch --quiet --import /keys/release-keys.asc; \
+    gpg --batch --with-colons --list-keys \
+      | awk -F: '$1=="pub"{p=1; next} $1=="fpr" && p {print $10; p=0}' | sort > /tmp/keyring.fprs; \
+    cmp -s /tmp/pinned.fprs /tmp/keyring.fprs || { echo "release-keys.asc does not match release-keys.list" >&2; diff /tmp/pinned.fprs /tmp/keyring.fprs >&2; exit 1; }; \
+    base="https://nodejs.org/dist/v${NODE_VERSION}"; \
+    asset="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/SHASUMS256.txt.asc" -o /tmp/SHASUMS256.txt.asc; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/$asset"; \
+    gpg --batch --status-file /tmp/gpg.status --output /tmp/SHASUMS256.signed --decrypt /tmp/SHASUMS256.txt.asc; \
+    test "$(grep -c '^\[GNUPG:\] VALIDSIG ' /tmp/gpg.status)" -eq 1; \
+    signer="$(awk '$2=="VALIDSIG"{print $NF}' /tmp/gpg.status)"; \
+    grep -qx "$signer" /tmp/pinned.fprs || { echo "SHASUMS256.txt.asc signed by unpinned key $signer" >&2; exit 1; }; \
+    echo "SHASUMS256.txt.asc: valid signature by pinned key $signer"; \
+    signed="$(awk -v a="$asset" '$2==a{print $1}' /tmp/SHASUMS256.signed)"; \
+    got="$(sha256sum "/tmp/$asset" | cut -d' ' -f1)"; \
+    if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: pinned $want got $got" >&2; exit 1; fi; \
+    if [ "$signed" != "$got" ]; then echo "checksum mismatch for $asset: signed $signed got $got" >&2; exit 1; fi; \
+    mkdir -p /out/node; \
+    tar -xJf "/tmp/$asset" -C /out/node --strip-components=1 --no-same-owner
+
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
@@ -192,28 +244,9 @@ COPY requirements-runtime.lock /tmp/requirements-runtime.lock
 RUN pip install --no-cache-dir --break-system-packages --require-hashes --only-binary=:all: \
       -r /tmp/requirements-runtime.lock \
     && rm -f /tmp/requirements-runtime.lock
-# Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,
-# Playwright requires >=20, and 20 is end-of-life. 22 matches the CI and release
-# workflows. Verified against a digest pinned here rather than against the fetched
-# SHASUMS256.txt, for the reason given at the tools stage.
-ARG NODE_VERSION=22.23.4
-ARG NODE_SHA256_AMD64=1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce
-ARG NODE_SHA256_ARM64=6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b
-RUN set -eux; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) NODE_ARCH=x64; want="$NODE_SHA256_AMD64" ;; \
-      arm64) NODE_ARCH=arm64; want="$NODE_SHA256_ARM64" ;; \
-      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    base="https://nodejs.org/dist/v${NODE_VERSION}"; \
-    asset="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/$asset"; \
-    [ -n "$want" ] || { echo "no pinned digest for $asset" >&2; exit 1; }; \
-    got="$(sha256sum "/tmp/$asset" | cut -d' ' -f1)"; \
-    if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \
-    tar -xJf "/tmp/$asset" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/$asset"; \
-    node --version; npm --version
+# Node 22, signature- and digest-verified in the node-fetch stage above.
+COPY --from=node-fetch /out/node/ /usr/local/
+RUN node --version; npm --version
 # Pinned, checksum-verified recon binaries and the sqlmap checkout from the tools stage,
 # plus the baked nuclei template set (see the tools stage for why it is baked).
 COPY --from=tools /out/ /usr/local/bin/

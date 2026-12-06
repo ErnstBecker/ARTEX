@@ -3,7 +3,8 @@
 Goal: know where every byte that goes into the images we run comes from, and use
 that as the basis for rewriting the Dockerfiles with verifiable provenance.
 
-Survey of `main` at `7d0605d9`, 2026-12-06.
+Survey of `main` at `7d0605d9`, 2026-12-06. Phase 1 (section 5) applied on branch
+`hardening/docker-phase-1`, 2026-12-06; tables below reflect that state.
 
 ## 1. Images
 
@@ -14,12 +15,13 @@ Survey of `main` at `7d0605d9`, 2026-12-06.
 | `artex-worker:local` | `Dockerfile.worker` | `golang`, `debian:bookworm-slim` | Runs the agent's commands | No |
 | `artex-egress-proxy:local` | `Dockerfile.egress-proxy` | `golang`, `debian:bookworm-slim` | The worker's only way out | No |
 | `artex-egress-guard:local` (optional) | `egress-guard/Dockerfile` | `alpine:3.20` | Host firewall | `NET_ADMIN` + host network |
-| `postgres:16-alpine` | none (pulled) | — | Database | Data of every task |
+| `postgres:16-alpine` | none (pulled, by digest) | — | Database | Data of every task |
 | `biniamfd/ghidra-headless-rest:1.2.1` (optional) | none (pulled) | unknown | Binary analysis | No |
 | `ghcr.io/baarai/artex*` (optional) | none (pulled) | upstream build | Alternative to building locally | same as above |
 
 Every Docker Hub base image is pinned by **sha256 digest**.
-`docker-compose.bench.yml` references `Dockerfile.bench`, which **does not exist** in the repo.
+~~`docker-compose.bench.yml` references `Dockerfile.bench`, which does not exist in the repo.~~
+Removed in phase 1.
 
 ## 2. Every external source
 
@@ -41,8 +43,8 @@ TLS only, the version can change and nothing is checked.
 | 8 | `Dockerfile:256` | bbot and its dependencies | PyPI | `requirements-bbot.lock` with `--require-hashes` | strong |
 | 9 | every Debian image | `apt` packages | deb.debian.org | **no version**; Debian GPG signature | medium |
 | 10 | `egress-guard/Dockerfile` | dnsmasq, iptables, ipset, bash, tini | dl-cdn.alpinelinux.org | **no version**; Alpine signature | medium |
-| 11 | `Dockerfile:177` | requests, bs4, lxml, urllib3, pyyaml, jinja2, colorama, tqdm | PyPI | top-level version only; **transitive deps float, no hashes** | weak |
-| 12 | `Dockerfile:296` | `@playwright/mcp`, `@playwright/cli`, `playwright` | registry.npmjs.org | top-level version only; `npm install -g` **does not use a lockfile**, so transitive deps are resolved at build time | weak |
+| 11 | `Dockerfile:177` | requests, bs4, lxml, urllib3, pyyaml, jinja2, colorama, tqdm (+ certifi, charset-normalizer, idna, markupsafe, soupsieve) | PyPI | `requirements-runtime.lock` (13 packages, all files hashed), `--require-hashes --only-binary=:all:` | strong (phase 1; was weak) |
+| 12 | `Dockerfile` (Playwright block) | `@playwright/mcp`, `@playwright/cli`, `playwright` | registry.npmjs.org | `docker/playwright/package-lock.json` (7 packages, `integrity` on each), `npm ci --ignore-scripts`; build asserts installed versions = Dockerfile ARGs | strong (phase 1; was weak) |
 | 13 | `Dockerfile:298-299` | Chromium (2 builds) + system deps (`--with-deps`) | Playwright CDN + apt | no hash in the repo | weak |
 | 14 | `Dockerfile:267` | `bbot -y --install-all-deps` | many (apt, pip, GitHub, git) through the bbot modules' Ansible tasks | **nothing pinned in the repo**; the Dockerfile comment itself says module extras are resolved at build time | **unknown** |
 | 15 | `Dockerfile:262` | chromium (arm64 only) | apt | no version | medium |
@@ -54,17 +56,25 @@ TLS only, the version can change and nothing is checked.
 | 16 | `docker-compose.ghcr.yml` | Prebuilt images | `ghcr.io/baarai` | tag (not digest); a Sigstore attestation exists but the compose file does not check it |
 | 17 | `docker-compose.ghidra.yml` | Ghidra REST | `biniamfd/…` (an individual's Docker Hub account) | digest pinned, contents not audited |
 | 18 | `install.sh:142` | Docker Engine | `curl get.docker.com \| sh` | weak |
-| 19 | `install.sh:314` | Postgres | `postgres:16-alpine` | **tag only**, no digest (the compose file uses a digest) |
+| 19 | `install.sh:315` | Postgres | `postgres:16-alpine` | digest, same as `docker-compose.yml` (phase 1; was tag only) |
 
 ## 3. Risks, by priority
 
 1. **`bbot --install-all-deps` (#14).** The biggest black box: it downloads
    binaries and packages during the build with nothing pinned here, and the
-   result lands in the image that holds the secrets.
-2. **Playwright `npm install -g` (#12).** Without a lockfile, a compromised
-   transitive npm package (as in the 2025 npm worm attacks) enters the next build.
+   result lands in the image that holds the secrets. Observed in the phase 1
+   builds: it installs dependencies for **142 modules** (Ansible collections,
+   django, flask, numpy, neo4j, pymongo, apt packages, ...), and it **overrides
+   versions pinned by bbot's own hashed lock** inside `/opt/bbot`, e.g.
+   pycryptodome 3.24.1 -> 3.23.0 and pyyaml 6.0.3 -> 6.0.4. The hashed
+   `requirements-bbot.lock` therefore does not describe what ends up installed.
+2. ~~**Playwright `npm install -g` (#12).**~~ Fixed in phase 1 (lockfile + `npm ci`).
+   Residual: every stable `@playwright/mcp` (0.0.73-0.0.86) and `@playwright/cli`
+   (0.1.12-0.1.25) release depends on an exact **alpha** `playwright`/`playwright-core`
+   (currently `1.66.0-alpha-2026-11-18`); no stable combination exists, so the alpha
+   stays, now pinned by integrity hash.
 3. **Playwright's Chromium (#13).** A large binary with no pinned hash, also in the panel image.
-4. **`pip install` without hashes (#11).** Same problem as npm, on a smaller scale.
+4. ~~**`pip install` without hashes (#11).**~~ Fixed in phase 1.
 5. **Offensive toolbox in the panel image.** hashcat, hydra, impacket, bbot,
    chromium and so on greatly widen the attack surface of the only image that
    holds secrets. The worker, where commands actually run under
@@ -98,16 +108,50 @@ TLS only, the version can change and nothing is checked.
 
 | Phase | Scope | Risk of breakage |
 |---|---|---|
-| 1 | Re-check existing digests and sha256s; hashed lock for the runtime pip install; dedicated lockfile for Playwright (`npm ci` in its own directory); digest in `install.sh`; remove `docker-compose.bench.yml` | low |
+| 1 ✅ | Re-check existing digests and sha256s; hashed lock for the runtime pip install; dedicated lockfile for Playwright (`npm ci` in its own directory); digest in `install.sh`; remove `docker-compose.bench.yml` | low |
 | 2 | apt/apk from a fixed-date snapshot; check script in CI | low |
 | 3 | Replace `bbot --install-all-deps` with explicit dependencies (or drop bbot); Chromium downloaded with a pinned sha256 | medium |
 | 4 | Move the toolbox from the panel to the worker; end-to-end task testing | high |
 | 5 | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry | low |
 
+### Phase 1 results (2026-12-06)
+
+- [x] **Independent re-check, no divergence found.**
+  - Base images (#1): all 7 pinned digests (node, golang, debian, python, alpine,
+    postgres, and `biniamfd/ghidra-headless-rest`) exist in their Docker Hub
+    repository, their content hashes to the pinned digest, and each tag still
+    points to that digest. Config of each official image matches the tag
+    (NODE 22.23.5, Go 1.26.11, Python 3.12.16, PG 16.16).
+  - Release binaries (#4): 12 assets (nuclei, httpx, subfinder, katana, ffuf,
+    dalfox x amd64/arm64) downloaded and hashed locally; all match the Dockerfile
+    and the publisher's checksums file (katana/dalfox also match GitHub's
+    upload-time asset digest).
+  - Node 22.23.4 tarballs (#7): match the Dockerfile and nodejs.org `SHASUMS256.txt`
+    (signature of `SHASUMS256.txt` not checked).
+  - sqlmap 1.9.9 (#5) and nuclei-templates v10.5.1 (#6): tag commits match.
+  - `requirements-bbot.lock` (#8): every hash of the 68 packages belongs to the
+    declared version on PyPI.
+- [x] **Runtime pip lock (#11):** `requirements-runtime.in` -> `requirements-runtime.lock`,
+  generated by `scripts/lock-runtime-deps.sh pip` inside the pinned python image;
+  Dockerfile installs with `--require-hashes --only-binary=:all:` (no sdist builds).
+- [x] **Playwright lock (#12):** `docker/playwright/package.json` + `package-lock.json`
+  (`scripts/lock-runtime-deps.sh playwright`), `npm ci --ignore-scripts` into
+  `/opt/playwright`, binaries linked into `/usr/local/bin`. Verified: Chromium
+  159.0.8154.6 launches as uid 10001 through the `playwright-core` MCP loads;
+  `server/playwright_pins_test.go` passes unchanged.
+- [x] **`install.sh` postgres by digest (#19).**
+- [x] **`docker-compose.bench.yml` removed.**
+
+Build note: on the build host, a stale BuildKit cache entry made the frontend
+`npm ci` step (`web` stage) hang with no output; one `--no-cache` build of the
+`web` target cleared it. Unrelated to the Dockerfile changes.
+
 ## 6. Open decisions
 
 - **Ghidra:** build the image ourselves or remove the overlay.
 - **bbot:** keep it (requires auditing, module by module, what it installs) or remove it.
-- **Upstream merges:** edit the original Dockerfiles (conflicts on every merge)
-  or create our own variants (`Dockerfile.hardened`, …) and leave the originals untouched.
+- ~~**Upstream merges:**~~ **Decided: edit the original Dockerfiles.** A conflict on an
+  upstream merge forces a review of what upstream changed. Lock contents live in
+  files upstream does not have (`requirements-runtime.lock`, `docker/playwright/`),
+  so the Dockerfile only carries the lines that use them.
 - **Registry:** local builds only, or publish signed images to the fork's ghcr.

@@ -26,8 +26,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          # No Actions cache in a release (see the images job); npm ci downloads.
+          package-manager-cache: false
       - run: npm ci
         working-directory: web
       - run: npm run build:static
@@ -55,7 +55,9 @@ jobs:
         with:
           # The exact toolchain go.mod pins (the images build with the same one).
           go-version-file: go.mod
-          cache: true
+          # setup-go caches GOMODCACHE and GOCACHE by default; a poisoned build cache
+          # would put compiled objects into the release binaries. Off in releases.
+          cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: web-dist
@@ -156,8 +158,11 @@ jobs:
           # unsigned ones would only add entries to the index.
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=release-${{ matrix.name }}
-          cache-to: type=gha,scope=release-${{ matrix.name }},mode=max
+          # No shared cache, ever: anything that can write the Actions cache (any
+          # workflow on main) could otherwise put layers into a release, which would
+          # reuse them instead of fetching and verifying everything again. Enforced
+          # by scripts/check-supply-chain.sh (release-cache).
+          no-cache: true
       - name: Platform digests
         id: plat
         if: github.event_name == 'push'

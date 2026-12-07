@@ -23,6 +23,11 @@
 #                 with pinned sha256s instead), curl/wget piped into a shell
 #   compose-image a compose service with an image: we do not build (no build:), other
 #                 than postgres pinned by @sha256 digest
+#   release-cache .github/workflows/release.yml uses a shared cache: a gha cache
+#                 (type=gha), any cache-from/cache-to, actions/cache, setup-go without
+#                 cache: false, or setup-node with cache: or without
+#                 package-manager-cache: false. Whatever can write the Actions cache
+#                 could otherwise put layers or objects into a release.
 #
 # It is a lexical check over logical instructions (continuation lines joined), so it
 # catches the patterns above, not every way of writing them. Review still applies.
@@ -171,6 +176,34 @@ if [ "$#" -eq 0 ]; then
     fi
     printf 'checked %s\n' "$f"
   done
+fi
+
+# Releases are built from scratch: no cache another workflow could have written.
+# A step is a "- " list item; its keys follow until the next one.
+release=.github/workflows/release.yml
+if [ "${CHECK_RELEASE_WORKFLOW:-}" ]; then release="$CHECK_RELEASE_WORKFLOW"; fi
+if { [ "$#" -eq 0 ] || [ -n "${CHECK_RELEASE_WORKFLOW:-}" ]; } && [ -f "$release" ]; then
+  out="$(awk -v FILE="$release" '
+    function report(line, msg) { printf "FAIL %s:%d [release-cache] %s\n", FILE, line, msg }
+    function flush() {
+      if (uses ~ /^actions\/setup-go@/ && !go_off) report(sline, "setup-go caches GOMODCACHE/GOCACHE unless cache: false")
+      if (uses ~ /^actions\/setup-node@/ && (node_cache || !pm_off)) report(sline, "setup-node must have no cache: and package-manager-cache: false")
+      uses = ""; go_off = 0; node_cache = 0; pm_off = 0
+    }
+    /^[ \t]*#/ { next }
+    /^[ \t]*- / { flush(); sline = NR }
+    { line = $0; sub(/[ \t]+#.*$/, "", line) }
+    line ~ /(^|[ \t-])uses:[ \t]/ { u = line; sub(/.*uses:[ \t]*/, "", u); uses = u
+      if (u ~ /^actions\/cache(\/[a-z]+)?@/) report(NR, "actions/cache in a release workflow") }
+    line ~ /type=gha/ { report(NR, "gha cache (type=gha)") }
+    line ~ /^[ \t]*cache-(from|to):/ { report(NR, "cache-from/cache-to in a release build") }
+    line ~ /^[ \t]*cache:[ \t]*false[ \t]*$/ { go_off = 1 }
+    line ~ /^[ \t]*cache:[ \t]*[^ \t]/ && line !~ /cache:[ \t]*false/ { node_cache = 1 }
+    line ~ /^[ \t]*package-manager-cache:[ \t]*false[ \t]*$/ { pm_off = 1 }
+    END { flush() }
+  ' "$release")"
+  if [ -n "$out" ]; then printf '%s\n' "$out"; fail=1; fi
+  printf 'checked %s (release-cache)\n' "$release"
 fi
 
 if [ "$fail" -ne 0 ]; then

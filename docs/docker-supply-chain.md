@@ -545,6 +545,18 @@ release ships is built by this workflow from the tagged commit:
   not our registry) and the upstream `ghcr.io/baarai/*` names.
 - **Changed:** the binaries build with the exact Go version from `go.mod` (1.26.11)
   instead of the newest 1.26.x.
+- **No shared cache in a release.** Anything that can write the Actions cache (any
+  workflow run on `main`) could otherwise put layers or compiled objects into a
+  release, which would reuse them instead of fetching and verifying everything again.
+  The publishing build has `no-cache: true` (the first draft of this step still had
+  `cache-from`/`cache-to type=gha`, caught in review before any release ran);
+  setup-go has `cache: false` (its default caches GOMODCACHE and GOCACHE, so a
+  poisoned build cache would reach the binaries) and setup-node
+  `package-manager-cache: false` with no `cache:`. Checker rule `release-cache` fails
+  on any `type=gha`, `cache-from`/`cache-to`, `actions/cache`, setup-go without
+  `cache: false`, or setup-node with a cache, in `.github/workflows/release.yml`
+  (`CHECK_RELEASE_WORKFLOW=<file>` checks another file); the previous release.yml
+  fails it six times. CI keeps its caches: it publishes nothing.
 - A manual run (`workflow_dispatch`) is a dry run: it builds the binaries and both
   image platforms and pushes, signs and releases nothing.
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -139,6 +140,11 @@ func (t *ToolSet) runIngestBbot(ctx context.Context, in json.RawMessage, tc *act
 	}
 	f, err := openBbotOutput(t.workBase, dir, a.Path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// The stock worker image ships no bbot, so the usual reason is that no
+			// scan produced this file; say so instead of a bare ENOENT.
+			return actool.Errorf("open: " + err.Error() + "\nNo bbot output at this path. bbot is not installed in the stock worker image, so no scan in this task can have written it; ingest_bbot only reads an existing bbot JSONL file (for example one the operator provided). Use subfinder/httpx/katana/ffuf/nuclei instead of bbot."), nil
+		}
 		return actool.Errorf("open: " + err.Error()), nil
 	}
 	defer f.Close()

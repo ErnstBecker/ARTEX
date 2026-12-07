@@ -30,7 +30,7 @@ third-party files) and are licensed under **AGPL-3.0** (same as ARTEX):
 The list files hold entries only, with no comment header: ffuf reads every line,
 including a `#` line, as a word to try.
 
-`Dockerfile` (`COPY wordlists/ /opt/wordlists/`) also copies `fetch-seclists.sh`
+`Dockerfile.worker` (`COPY wordlists/ /opt/wordlists/`) also copies `fetch-seclists.sh`
 (~17 KB, AGPL-3.0) and this `README.md` (~7 KB, AGPL-3.0); `.dockerignore`
 excludes `.cache/`, `upstream/`, and `seclists/`. Total added to the Docker
 image is **~50 KB** (26,013 bytes of wordlists).

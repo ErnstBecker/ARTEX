@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # same digest as docker-compose.yml
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
@@ -143,7 +143,7 @@ jobs:
     continue-on-error: true
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # same digest as docker-compose.yml
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
@@ -201,6 +201,18 @@ jobs:
       # directory; a truncated file list once made it deny that docs/ and
       # scripts/benchmark/ exist.
       - run: bash scripts/test-bot-context.sh
+
+  # Supply-chain policy for the Dockerfiles (docs/docker-supply-chain.md, principle
+  # 8): digests on FROM, sha256 on downloads, pip --require-hashes, npm ci only, apt
+  # from the pinned snapshot. Cheap and path-independent, so it runs on every event.
+  supply-chain:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh scripts/e2e/run.sh scripts/e2e/probe-image.sh
+      - run: bash scripts/check-supply-chain.sh
 
   web:
     needs: changes

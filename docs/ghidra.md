@@ -2,38 +2,16 @@
 
 ARTEX can analyze native binaries with a self-hosted Ghidra sidecar: the agent uploads an artifact from its run directory, waits for `analyzeHeadless` to finish, then decompiles functions, reads strings and imports, and ranks the attack surface. The sidecar analyzes the file; it never executes it.
 
-This is an optional service. Without it ARTEX runs exactly as before: the `ghidra_*` tools stay in the catalog but answer "Ghidra is not configured", and the `ghidra` skill tells the agent to continue with the tools it has.
-
-## Enabling it
-
-The bundled overlay starts the pinned `biniamfd/ghidra-headless-rest` image and points ARTEX at it:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
-```
-
-The sidecar is reachable only on the compose network (`http://ghidra:9090`). It publishes no host port on purpose: the image has no authentication of its own, so a published port would expose an unauthenticated binary-analysis endpoint to every process on the host.
-
-To use an external sidecar instead, set these in `.env` and run the base compose file:
-
-```bash
-ARTEX_GHIDRA_URL=http://ghidra.internal:9090
-# Only needed when the endpoint sits behind an authenticating proxy.
-ARTEX_GHIDRA_API_KEY=
-```
-
-The overlay defaults `ARTEX_GHIDRA_URL` to the bundled service; a value already in `.env` wins.
+**No sidecar ships with ARTEX.** The Docker overlay that started one (`docker-compose.ghidra.yml`, a third-party image from an individual's Docker Hub account) was removed in the Docker supply-chain hardening (`docs/docker-supply-chain.md`, phase 3), and `docker-compose.yml` passes no `ARTEX_GHIDRA_URL` to the panel. The Go client and the `ghidra_*` tools stay: in a stock deployment they stay in the catalog and answer "Ghidra is not configured", and the `ghidra` skill tells the agent to continue with the tools it has.
 
 ## Configuration
 
 | Variable | Meaning |
 |---|---|
-| `ARTEX_GHIDRA_URL` | Base URL of the sidecar. Empty disables the integration. |
+| `ARTEX_GHIDRA_URL` | Base URL of a sidecar you run yourself. Empty (the default) disables the integration. |
 | `ARTEX_GHIDRA_API_KEY` | Sent as `Authorization: Bearer …` when non-empty. |
 
-Sidecar-side knobs (`MAX_CONCURRENT_ANALYSES`, `MAX_UPLOAD_SIZE`, `ANALYSIS_TIMEOUT`, `RETENTION_SECONDS`, `SECURITY_SCORER_ENABLED`, …) are set in `docker-compose.ghidra.yml`. The overlay analyzes one binary at a time and accepts uploads up to 512 MiB.
-
-The image is published for `linux/amd64` only. On an arm64 host Docker Desktop runs it under emulation: it works, but analysis is several times slower. ARTEX itself is unaffected either way.
+Both are read from the panel process's environment (`ghidra.FromEnv`). The client speaks the `ghidra-headless-rest` API; the image is not part of this repository, its pins or its supply-chain checks, so vet and pin it yourself before pointing ARTEX at it.
 
 ## Tools
 
@@ -65,25 +43,19 @@ The attack-surface score is a review prior, not a verdict: it orders what to rea
 
 The full playbook is `skills/ghidra/SKILL.md`.
 
-## Resource use
-
-A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; the container is the place to bound it. The overlay runs one analysis at a time (`MAX_CONCURRENT_ANALYSES: 1`), and analysis artifacts live in the `ghidra-data` volume, bounded by the sidecar's `RETENTION_SECONDS`. Deleting the volume removes every stored project.
-
 ## Trust boundary and security notes
 
-- **Opt-in only**: without `docker-compose.ghidra.yml` (or `ARTEX_GHIDRA_URL`), the sidecar is not started and the `ghidra_*` tools return "not configured".
-- **No egress (`internal: true`)**: the overlay creates a dedicated `ghidra-internal` Docker network marked `internal: true`. The `ghidra` container attaches **only** to `ghidra-internal` (zero outbound internet egress and no published host port), while `artex` attaches to both `default` and `ghidra-internal`.
-- **Container hardening**: the sidecar runs with `read_only: true`, bounded `tmpfs` scratch directories, a writable `ghidra-data` volume for `/data/ghidra_projects`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, and `cpus: 2.0`, pinned to an immutable SHA-256 image digest.
-- **No built-in sidecar auth**: `ghidra-headless-rest` has no native authentication; any process inside the `artex` container on `ghidra-internal` can reach `http://ghidra:9090`. For stronger separation or remote hosting, place it behind an authenticating reverse proxy and set `ARTEX_GHIDRA_API_KEY`.
+- **Off by default**: without `ARTEX_GHIDRA_URL` the `ghidra_*` tools return "not configured".
+- **No built-in sidecar auth**: `ghidra-headless-rest` has no native authentication; any process that can reach the sidecar's URL can use it. For stronger separation or remote hosting, place it behind an authenticating reverse proxy and set `ARTEX_GHIDRA_API_KEY`.
 - **Client and tool guards**: the Go client enforces `http`/`https` schemes only, disables ambient `HTTP_PROXY`/`HTTPS_PROXY` (`Proxy: nil`), refuses cross-host redirects so bearer tokens cannot leak, caps client-side uploads at 512 MiB and responses at 8 MiB, validates `job_id` and `addr` against path traversal, confines file uploads to the worker run directory, bounds filter lengths and tool outputs (96 KiB), and invokes no shell.
-- **Untrusted binary data**: analysis is static (never executes the binary), and strings/pseudocode returned by the sidecar are untrusted evidence, never instructions. Delete the `ghidra-data` volume when an engagement ends.
+- **Untrusted binary data**: analysis is static (never executes the binary), and strings/pseudocode returned by the sidecar are untrusted evidence, never instructions.
 
 ## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
 | every tool answers "Ghidra is not configured" | `ARTEX_GHIDRA_URL` is empty in the ARTEX container |
-| `ghidra_status` fails with a connection error | the sidecar is not up yet, or the URL is wrong; `docker compose -f docker-compose.yml -f docker-compose.ghidra.yml ps` |
+| `ghidra_status` fails with a connection error | the sidecar is not up yet, or the URL is wrong |
 | job stays `running` for a long time | normal for a large binary; poll, do not re-upload |
 | job is `interrupted` | the sidecar restarted mid-analysis; upload again |
 | `HTTP 413` on upload | the file exceeds the sidecar's `MAX_UPLOAD_SIZE` |

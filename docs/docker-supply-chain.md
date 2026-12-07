@@ -515,6 +515,46 @@ CI with the threshold on: PR #1, run 47741199799 on `f6d3d152`. The `images` job
 all 16 checks `ok` on the upgraded images, scan 2 min 18 s with 0 failing matches);
 its scan table is identical to the local one above.
 
+**Step 3, `release.yml`: our images, our signatures.** Rewritten so that everything a
+release ships is built by this workflow from the tagged commit:
+- **Images.** All five, linux/amd64 and linux/arm64, under
+  `ghcr.io/<github.repository_owner, lowercased>/` (the fork: `ghcr.io/ernstbecker/`):
+  `artex` (panel), `artex-runner`, `artex-worker`, `artex-egress-proxy`,
+  `artex-egress-guard`. Order per image, on a `v*` tag:
+  1. build both platforms and push **by digest only** (no tag);
+  2. pull both platform manifests and run `scripts/scan-images.sh` with the CI
+     threshold: the release gate, which also writes the SPDX SBOMs;
+  3. `cosign sign --recursive` (keyless: a Fulcio certificate for this workflow's
+     GitHub OIDC identity, logged in Rekor), index and platform manifests;
+  4. `cosign attest --type spdxjson` of each platform's SBOM;
+  5. `actions/attest-build-provenance` (SLSA provenance, Sigstore-signed) for the
+     index, pushed to the registry;
+  6. `cosign verify` / `cosign verify-attestation` with the exact identity users are
+     told to require, then the version tag (and `latest`, unless the tag is a
+     pre-release such as `v1.2.3-rc.1`), then the anonymous-pull check.
+  An image that fails the scan stays an untagged, unsigned digest that nothing points
+  to. BuildKit's own (unsigned) SBOM/provenance are off, so the index holds only the
+  two platform images. cosign comes from `sigstore/cosign-installer` at v3.1.5, the
+  version whose sha256s are pinned inside the action.
+- **Release assets.** The zips, `SHA256SUMS`, the CycloneDX SBOM of the binary, and
+  new `artex-images.env`: the five signed references by digest
+  (`ARTEX_IMAGE=ghcr.io/ernstbecker/artex@sha256:...`, ...), listed in `SHA256SUMS`,
+  covered by the provenance attestation with the zips, and quoted in the release
+  body. Step 4's install path reads it. Pre-release tags make a GitHub pre-release.
+- **Removed:** publishing to Docker Hub (opt-in through repository variables, unsigned,
+  not our registry) and the upstream `ghcr.io/baarai/*` names.
+- **Changed:** the binaries build with the exact Go version from `go.mod` (1.26.11)
+  instead of the newest 1.26.x.
+- A manual run (`workflow_dispatch`) is a dry run: it builds the binaries and both
+  image platforms and pushes, signs and releases nothing.
+
+Checked locally: actionlint clean (the remaining notes are pre-existing ones in
+`ci.yml`); the gate's path from a platform manifest pulled by digest (an arm64 one too)
+through `docker save` and `scan-images.sh` works, and SBOM file names match what the
+signing step reads. Not yet run on GitHub. First release on the fork: GHCR creates
+new packages **private**, so the anonymous-pull check fails until each of the five
+packages is set to Public (once), then the failed jobs are re-run.
+
 ## 6. Open decisions
 
 - ~~**Ghidra:**~~ **Decided (phase 3): overlay removed.** The Go client and `ghidra_*` tools stay and answer "not configured"; an operator-run sidecar still works through `ARTEX_GHIDRA_URL`.

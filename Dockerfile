@@ -121,10 +121,19 @@ RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh 
 # findChromium (server/sharedbrowser.go) takes ARTEX_BROWSER_EXECUTABLE first.
 COPY --from=chromium-fetch /out/chromium/ /opt/chromium/
 ENV ARTEX_BROWSER_EXECUTABLE=/opt/chromium/chrome
+# Every shared library must resolve (ldd), always. The headless render needs Chromium's
+# GPU and renderer child processes, which QEMU user-mode emulation cannot run (they die
+# with SIGTRAP, then Chromium aborts); so a cross build (e.g. linux/arm64 on an amd64
+# runner) skips only the render. Native builds of either architecture still render.
+ARG BUILDARCH
 RUN set -eux; \
     missing="$(ldd /opt/chromium/chrome | awk '/not found/{print $1}')"; \
     [ -z "$missing" ] || { echo "chromium is missing shared libraries: $missing" >&2; exit 1; }; \
-    /opt/chromium/chrome --headless=new --no-sandbox --disable-gpu --dump-dom about:blank >/dev/null; \
+    if [ "$TARGETARCH" = "$BUILDARCH" ]; then \
+      /opt/chromium/chrome --headless=new --no-sandbox --disable-gpu --dump-dom about:blank >/dev/null; \
+    else \
+      echo "emulated build ($BUILDARCH -> $TARGETARCH): headless render skipped, shared libraries checked"; \
+    fi; \
     /opt/chromium/chrome --version
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and

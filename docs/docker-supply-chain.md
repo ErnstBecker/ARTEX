@@ -557,6 +557,19 @@ release ships is built by this workflow from the tagged commit:
   `cache: false`, or setup-node with a cache, in `.github/workflows/release.yml`
   (`CHECK_RELEASE_WORKFLOW=<file>` checks another file); the previous release.yml
   fails it six times. CI keeps its caches: it publishes nothing.
+- **Builder images by digest, and no cache restores by the docker actions.** The cache-free
+  dry run (47801736374) still read the Actions cache: `docker/setup-qemu-action` restored
+  `tonistiigi/binfmt:latest` from it (`cache-image` defaults to true), an image run
+  `--privileged` and chosen by tag. Every build, CI and release, also ran BuildKit from
+  the moving tag `moby/buildkit:buildx-stable-1`. Now setup-qemu uses
+  `tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873...` for arm64 only, with
+  `cache-image: false`, and setup-buildx (release and CI) uses
+  `driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138e...` with
+  `cache-binary: false`; both are the digests that ran in that dry run. Checker:
+  `release-cache` also requires those two flags in `release.yml`, and a new rule
+  `builder-image` requires, in every workflow, setup-qemu's `image:` and setup-buildx's
+  BuildKit image pinned by `@sha256`. The previous `release.yml` fails four times, the
+  previous `ci.yml` once.
 - A manual run (`workflow_dispatch`) is a dry run: it builds the binaries and both
   image platforms and pushes, signs and releases nothing.
 
@@ -566,6 +579,11 @@ through `docker save` and `scan-images.sh` works, and SBOM file names match what
 signing step reads. Not yet run on GitHub. First release on the fork: GHCR creates
 new packages **private**, so the anonymous-pull check fails until each of the five
 packages is set to Public (once), then the failed jobs are re-run.
+
+Second dry run (run 47801736374 on `b0c009b7`, no cache): green in 10 min. All five
+binaries, all five images for both platforms (the panel's arm64 build skipped the
+render as designed) and the release job. PR #1's CI on the same commit: green, 9 jobs,
+e2e 16/16, scan 0 failing.
 
 First dry run (run 47791776021 on `7de011d0`, `workflow_dispatch` from the branch, no
 cache): `frontend` and four images (runner, worker, egress-proxy, egress-guard) built

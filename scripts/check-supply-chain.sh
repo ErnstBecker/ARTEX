@@ -29,8 +29,13 @@
 #   release-cache .github/workflows/release.yml uses a shared cache: a gha cache
 #                 (type=gha), any cache-from/cache-to, actions/cache, setup-go without
 #                 cache: false, or setup-node with cache: or without
-#                 package-manager-cache: false. Whatever can write the Actions cache
-#                 could otherwise put layers or objects into a release.
+#                 package-manager-cache: false, setup-qemu-action without
+#                 cache-image: false, setup-buildx-action without cache-binary: false.
+#                 Whatever can write the Actions cache could otherwise put layers,
+#                 objects or tools into a release.
+#   builder-image a workflow's setup-qemu-action without an image: pinned by @sha256, or
+#                 setup-buildx-action (docker-container driver) without driver-opts
+#                 image=...@sha256 for BuildKit
 #
 # It is a lexical check over logical instructions (continuation lines joined), so it
 # catches the patterns above, not every way of writing them. Review still applies.
@@ -183,33 +188,51 @@ if [ "$#" -eq 0 ]; then
   done
 fi
 
-# Releases are built from scratch: no cache another workflow could have written.
-# A step is a "- " list item; its keys follow until the next one.
+# Workflows. Releases are built from scratch: no cache another workflow could have
+# written (release-cache). Every workflow runs its builder images by digest
+# (builder-image): setup-qemu's binfmt image runs privileged, and BuildKit builds every
+# image we sign. A step is a "- " list item; its keys follow until the next one.
 release=.github/workflows/release.yml
-if [ "${CHECK_RELEASE_WORKFLOW:-}" ]; then release="$CHECK_RELEASE_WORKFLOW"; fi
-if { [ "$#" -eq 0 ] || [ -n "${CHECK_RELEASE_WORKFLOW:-}" ]; } && [ -f "$release" ]; then
-  out="$(awk -v FILE="$release" '
-    function report(line, msg) { printf "FAIL %s:%d [release-cache] %s\n", FILE, line, msg }
+workflows=()
+if [ -n "${CHECK_RELEASE_WORKFLOW:-}" ]; then
+  release="$CHECK_RELEASE_WORKFLOW"; workflows=("$release")
+elif [ "$#" -eq 0 ]; then
+  mapfile -t workflows < <(git ls-files '.github/workflows/*.yml' '.github/workflows/*.yaml')
+fi
+for wf in "${workflows[@]}"; do
+  [ -f "$wf" ] || continue
+  rel=0; [ "$wf" = "$release" ] && rel=1
+  out="$(awk -v FILE="$wf" -v REL="$rel" '
+    function report(line, rule, msg) { printf "FAIL %s:%d [%s] %s\n", FILE, line, rule, msg }
     function flush() {
-      if (uses ~ /^actions\/setup-go@/ && !go_off) report(sline, "setup-go caches GOMODCACHE/GOCACHE unless cache: false")
-      if (uses ~ /^actions\/setup-node@/ && (node_cache || !pm_off)) report(sline, "setup-node must have no cache: and package-manager-cache: false")
-      uses = ""; go_off = 0; node_cache = 0; pm_off = 0
+      if (REL && uses ~ /^actions\/setup-go@/ && !go_off) report(sline, "release-cache", "setup-go caches GOMODCACHE/GOCACHE unless cache: false")
+      if (REL && uses ~ /^actions\/setup-node@/ && (node_cache || !pm_off)) report(sline, "release-cache", "setup-node must have no cache: and package-manager-cache: false")
+      if (REL && uses ~ /^docker\/setup-qemu-action@/ && !img_cache_off) report(sline, "release-cache", "setup-qemu-action restores its image from the Actions cache unless cache-image: false")
+      if (REL && uses ~ /^docker\/setup-buildx-action@/ && !bin_cache_off) report(sline, "release-cache", "setup-buildx-action restores buildx from the Actions cache unless cache-binary: false")
+      if (uses ~ /^docker\/setup-qemu-action@/ && qemu_img !~ /@sha256:[0-9a-f]{64}$/) report(sline, "builder-image", "setup-qemu-action image: must be pinned by @sha256 (default: tonistiigi/binfmt:latest, run privileged)")
+      if (uses ~ /^docker\/setup-buildx-action@/ && !docker_driver && bk_img !~ /@sha256:[0-9a-f]{64}$/) report(sline, "builder-image", "setup-buildx-action needs driver-opts: image=moby/buildkit:<version>@sha256:<digest> (default: the moving buildx-stable-1 tag)")
+      uses = ""; go_off = 0; node_cache = 0; pm_off = 0; img_cache_off = 0; bin_cache_off = 0; qemu_img = ""; bk_img = ""; docker_driver = 0
     }
     /^[ \t]*#/ { next }
     /^[ \t]*- / { flush(); sline = NR }
     { line = $0; sub(/[ \t]+#.*$/, "", line) }
     line ~ /(^|[ \t-])uses:[ \t]/ { u = line; sub(/.*uses:[ \t]*/, "", u); uses = u
-      if (u ~ /^actions\/cache(\/[a-z]+)?@/) report(NR, "actions/cache in a release workflow") }
-    line ~ /type=gha/ { report(NR, "gha cache (type=gha)") }
-    line ~ /^[ \t]*cache-(from|to):/ { report(NR, "cache-from/cache-to in a release build") }
+      if (REL && u ~ /^actions\/cache(\/[a-z]+)?@/) report(NR, "release-cache", "actions/cache in a release workflow") }
+    REL && line ~ /type=gha/ { report(NR, "release-cache", "gha cache (type=gha)") }
+    REL && line ~ /^[ \t]*cache-(from|to):/ { report(NR, "release-cache", "cache-from/cache-to in a release build") }
     line ~ /^[ \t]*cache:[ \t]*false[ \t]*$/ { go_off = 1 }
     line ~ /^[ \t]*cache:[ \t]*[^ \t]/ && line !~ /cache:[ \t]*false/ { node_cache = 1 }
     line ~ /^[ \t]*package-manager-cache:[ \t]*false[ \t]*$/ { pm_off = 1 }
+    line ~ /^[ \t]*cache-image:[ \t]*false[ \t]*$/ { img_cache_off = 1 }
+    line ~ /^[ \t]*cache-binary:[ \t]*false[ \t]*$/ { bin_cache_off = 1 }
+    line ~ /^[ \t]*image:[ \t]/ { v = line; sub(/^[ \t]*image:[ \t]*/, "", v); gsub(/["\047]/, "", v); qemu_img = v }
+    line ~ /^[ \t]*driver-opts:/ && line ~ /image=/ { v = line; sub(/.*image=/, "", v); sub(/[ \t,"\047].*$/, "", v); bk_img = v }
+    line ~ /^[ \t]*driver:[ \t]*docker[ \t]*$/ { docker_driver = 1 }
     END { flush() }
-  ' "$release")"
+  ' "$wf")"
   if [ -n "$out" ]; then printf '%s\n' "$out"; fail=1; fi
-  printf 'checked %s (release-cache)\n' "$release"
-fi
+  if [ "$rel" -eq 1 ]; then printf 'checked %s (release-cache, builder-image)\n' "$wf"; else printf 'checked %s (builder-image)\n' "$wf"; fi
+done
 
 if [ "$fail" -ne 0 ]; then
   echo "supply-chain check: FAILED" >&2

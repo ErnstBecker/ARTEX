@@ -120,8 +120,10 @@ not the console afterwards.
 
 - Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
-  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- Prebuilt Docker images: none. Docker installs are always a local build from the checkout;
+  `docker-compose.ghcr.yml` (upstream's images by tag) was removed, and phase 5 of
+  [`docs/docker-supply-chain.md`](docs/docker-supply-chain.md) recreates it pointing at this
+  fork's own signed images by digest.
 
 ## Troubleshooting
 
@@ -200,12 +202,6 @@ docker compose logs artex | grep -i "setup token"
 
 If the first-run setup is already complete, use the console password instead. Restarting the stack
 does not reset an existing password.
-
-### The GHCR image cannot be pulled
-
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
-`latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up
 

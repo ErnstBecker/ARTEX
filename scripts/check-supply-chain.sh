@@ -2,7 +2,7 @@
 # Supply-chain policy check for the Dockerfiles (docs/docker-supply-chain.md, principle 8).
 #
 #   scripts/check-supply-chain.sh                 # every tracked Dockerfile
-#   scripts/check-supply-chain.sh path/Dockerfile # just these files
+#   scripts/check-supply-chain.sh path/Dockerfile # just these files (no compose check)
 #
 # Fails (exit 1) on:
 #   from-digest   FROM an image without @sha256:<64 hex> (stage names and scratch are fine)
@@ -15,9 +15,11 @@
 #                 ARG DEBIAN_SNAPSHOT=YYYYMMDDTHHMMSSZ
 #   snapshot-copy egress-guard/apt-snapshot.sh differs from docker/apt-snapshot.sh
 #   snapshot-same the Dockerfiles do not all use the same DEBIAN_SNAPSHOT value
-#
-# Warns (no failure) on dynamic installers still scheduled for phase 3:
-# --install-all-deps and `playwright install`. curl/wget piped into a shell fails.
+#   dynamic-installer  installers that fetch unpinned code at build time:
+#                 bbot --install-all-deps, `playwright install` (download browsers
+#                 with pinned sha256s instead), curl/wget piped into a shell
+#   compose-image a compose service with an image: we do not build (no build:), other
+#                 than postgres pinned by @sha256 digest
 #
 # It is a lexical check over logical instructions (continuation lines joined), so it
 # catches the patterns above, not every way of writing them. Review still applies.
@@ -84,9 +86,9 @@ for f in "${files[@]}"; do
       if (d >= 2)
         report("FAIL", "download-hash", "download piped into a shell: " short(ins))
       if (ins ~ /--install-all-deps/)
-        report("WARN", "dynamic-installer", "bbot --install-all-deps installs unpinned dependencies (phase 3)")
+        report("FAIL", "dynamic-installer", "bbot --install-all-deps installs unpinned dependencies")
       if (ins ~ /playwright(-core)?[^;&|]*[ \t]install[ \t]/ || ins ~ /cli\.js"?[ \t]+install[ \t]/)
-        report("WARN", "dynamic-installer", "playwright install downloads browsers without a pinned hash (phase 3)")
+        report("FAIL", "dynamic-installer", "playwright install downloads browsers without a pinned hash")
     }
     BEGIN { stage = 0; buf = ""; snapargs = 0; usesnap = 0 }
     {
@@ -129,6 +131,35 @@ if [ -f docker/apt-snapshot.sh ] && [ -f egress-guard/apt-snapshot.sh ] && [ "$#
     echo "FAIL egress-guard/apt-snapshot.sh:1 [snapshot-copy] differs from docker/apt-snapshot.sh"
     fail=1
   fi
+fi
+
+# Compose: every image a service runs is one we build here (the service has build:),
+# except postgres, which must be pinned by digest. A service is a two-space-indented
+# key under the top-level services: key.
+if [ "$#" -eq 0 ]; then
+  mapfile -t composes < <(git ls-files | grep -E '(^|/)(docker-)?compose[^/]*\.ya?ml$')
+  for f in "${composes[@]}"; do
+    out="$(awk -v FILE="$f" '
+      function flush() {
+        if (svc != "" && img != "" && !built && img !~ /^postgres:[^@ ]*@sha256:[0-9a-f]{64}$/)
+          printf "FAIL %s:%d [compose-image] service %s pulls an image we do not build: %s\n", FILE, imgline, svc, img
+        svc = ""; img = ""; built = 0
+      }
+      /^[^ \t#]/ { flush(); top = $0; sub(/:.*/, "", top); next }
+      top != "services" { next }
+      /^  [A-Za-z0-9_.-]+:[ \t]*$/ { flush(); svc = $1; sub(/:$/, "", svc); next }
+      svc != "" && /^    build:/ { built = 1 }
+      svc != "" && /^    image:/ {
+        img = $0; sub(/^    image:[ \t]*/, "", img); sub(/[ \t]+#.*$/, "", img); gsub(/["\047]/, "", img); imgline = NR
+      }
+      END { flush() }
+    ' "$f")"
+    if [ -n "$out" ]; then
+      printf '%s\n' "$out"
+      fail=1
+    fi
+    printf 'checked %s\n' "$f"
+  done
 fi
 
 if [ "$fail" -ne 0 ]; then

@@ -2,10 +2,6 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
 #
-# or, with the published image:
-#
-#   docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
-#
 # Why this exists: on a VM-backed Docker host the agent-isolation self-test
 # (the fail-closed privilege drop, PR #510) refuses to start when /app/data,
 # /app/keys and /app/skills are HOST bind mounts, so the container crash-loops

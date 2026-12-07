@@ -33,6 +33,9 @@
 #                 cache-image: false, setup-buildx-action without cache-binary: false.
 #                 Whatever can write the Actions cache could otherwise put layers,
 #                 objects or tools into a release.
+#   pin-copies    scripts/e2e/override.yml's python image is not the panel's runtime
+#                 base; a golang image tag is not go.mod's go version; a workflow names
+#                 a postgres image other than docker-compose.yml's
 #   builder-image a workflow's setup-qemu-action without an image: pinned by @sha256, or
 #                 setup-buildx-action (docker-container driver) without driver-opts
 #                 image=...@sha256 for BuildKit
@@ -186,6 +189,32 @@ if [ "$#" -eq 0 ]; then
     fi
     printf 'checked %s\n' "$f"
   done
+fi
+
+# Pins that must agree with another pin (full run only). One stale copy means CI tests
+# something other than what is built, or a Dependabot bump that cannot build.
+if [ "$#" -eq 0 ]; then
+  # The e2e mock LLM runs the panel's runtime base (Dockerfile, last FROM python:).
+  panel_py="$(sed -n 's/^FROM \(python:[^ ]*@sha256:[0-9a-f]\{64\}\).*/\1/p' Dockerfile | tail -1)"
+  e2e_py="$(sed -n 's/^ *image: \(python:[^ ]*\).*/\1/p' scripts/e2e/override.yml)"
+  if [ -z "$panel_py" ] || [ "$e2e_py" != "$panel_py" ]; then
+    echo "FAIL scripts/e2e/override.yml [pin-copies] llm-mock image '$e2e_py' is not the panel's base '$panel_py' (scripts/bump-pins.sh syncs it)"
+    fail=1
+  fi
+  # golang images on go.mod's go version: the official image sets GOTOOLCHAIN=local.
+  gover="$(awk '$1 == "go" {print $2; exit}' go.mod)"
+  while IFS=: read -r f n tag; do
+    case "$tag" in "golang:$gover" | "golang:$gover-"*) ;;
+      *) echo "FAIL $f:$n [pin-copies] $tag is not go.mod's go $gover: bump both together"; fail=1 ;;
+    esac
+  done < <(grep -n -o -E 'golang:[^@ ]+' "${files[@]}" /dev/null || true)
+  # A workflow that names a postgres image must use docker-compose.yml's.
+  compose_pg="$(awk '/^  postgres:/ {p = 1; next} p && /^  [^ ]/ {exit} p && /^    image:/ {print $2; exit}' docker-compose.yml)"
+  while IFS=: read -r f n ref; do
+    [ "$ref" = "$compose_pg" ] || {
+      echo "FAIL $f:$n [pin-copies] $ref is not docker-compose.yml's $compose_pg (read it as ci.yml's postgres-image job does)"; fail=1; }
+  done < <(git ls-files '.github/workflows/*.yml' | xargs grep -n -o -E 'postgres:[^ "#]*@sha256:[0-9a-f]{64}' /dev/null || true)
+  echo "checked pin copies (e2e python = panel base, golang = go $gover, workflow postgres = compose)"
 fi
 
 # Workflows. Releases are built from scratch: no cache another workflow could have

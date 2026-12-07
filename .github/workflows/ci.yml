@@ -229,7 +229,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh scripts/e2e/run.sh scripts/e2e/probe-image.sh scripts/scan-images.sh scripts/verify-images.sh
+      - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh scripts/e2e/run.sh scripts/e2e/probe-image.sh scripts/scan-images.sh scripts/verify-images.sh scripts/bump-pins.sh scripts/snapshot-diff.sh
       - run: bash scripts/check-supply-chain.sh
 
   # Build all five images from the compose files, exactly what `docker compose build`

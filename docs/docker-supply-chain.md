@@ -427,7 +427,10 @@ larger sizes than locally (panel 1.33 GB, worker 2.27 GB, runner 145 MB, egress-
 **Step 2, SBOM and vulnerability scan (report-only).** `scripts/scan-images.sh` runs
 syft (`anchore/syft:v1.57.2`) and grype (`anchore/grype:v0.122.1`), both from their
 official images pinned by digest, the same rule as our `FROM` lines, rather than
-actions that download binaries with an install script. Per image: an SPDX SBOM (the
+actions that download binaries with an install script. Each image is exported with
+`docker save` and syft reads the archive (`docker-archive:`), with `--network none`:
+no scanner container gets the Docker socket (the first version mounted it; changed
+at the owner's request, same package and match counts). Per image: an SPDX SBOM (the
 one to publish), a syft-JSON SBOM that grype scans, grype JSON, and a severity table
 (also written to the CI job summary). The `images` job runs it after the e2e and
 uploads `sbom-and-scan` (30 days). The disk-cleanup step was dropped: the runner had
@@ -486,6 +489,10 @@ Debian packages our snapshot already has, in the same step:
 - `docker/scan-exempt.txt` lists `go-module` matches in `/usr/local/bin/{nuclei,httpx,
   subfinder,katana,ffuf,dalfox}` of the worker. Way out: bump those pins when
   upstream releases with current modules exist, or build them from source.
+  Every line carries the date it was last reviewed (these: 2026-12-06); one older
+  than 60 days (`SCAN_EXEMPT_MAX_AGE_DAYS`) adds a warning block to the job summary
+  and a GitHub annotation, without failing. A line without a valid date stops the
+  scan. Tested with `SCAN_TODAY=2027-02-15`: six warnings, exit 0.
 
 After, same day and grype DB, with the threshold on:
 
@@ -502,6 +509,11 @@ from the base image); the worker's 59 non-exempt fixable ones are Medium too.
 Negative test: the worker scanned with `SCAN_EXEMPT_FILE=/dev/null` exits 1 and lists
 all 114 matches (e.g. `High GO-2026-6610 go-module golang.org/x/net v0.59.0 (fix:
 0.60.0)`). The rebuilt images pass the e2e in CI only (the owner's stack held the ports).
+
+CI with the threshold on: PR #1, run 47741199799 on `f6d3d152`. The `images` job took
+7 min (bake 3 min 31 s on a warm cache, checker OK with `apt-upgrade`, e2e 31 s with
+all 16 checks `ok` on the upgraded images, scan 2 min 18 s with 0 failing matches);
+its scan table is identical to the local one above.
 
 ## 6. Open decisions
 

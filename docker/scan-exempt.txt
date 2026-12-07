@@ -2,9 +2,11 @@
 # docs/docker-supply-chain.md, phase 5 step 2). Exempt findings are still scanned,
 # counted and listed in the summary; they just do not fail the build.
 #
-# Format: IMAGE-GLOB  PATH-GLOB  ARTIFACT-TYPE
+# Format: IMAGE-GLOB  PATH-GLOB  ARTIFACT-TYPE  REVIEWED
 # A grype match is exempt when the image reference matches IMAGE-GLOB, the artifact
-# type equals ARTIFACT-TYPE and one of its locations matches PATH-GLOB.
+# type equals ARTIFACT-TYPE and one of its locations matches PATH-GLOB. REVIEWED
+# (YYYY-MM-DD) is when the line was last checked against upstream: the scan warns in
+# the job summary once it is more than 60 days old. Re-check, then update the date.
 #
 # Keep this list short. Every line needs a reason and a way out.
 
@@ -13,9 +15,10 @@
 # whatever the upstream projects built them with; only a new upstream release, or
 # building the tool from source with our Go, changes that. Way out: bump the tool
 # pins when releases with current modules exist, or build from source.
-*artex-worker*  /usr/local/bin/nuclei     go-module
-*artex-worker*  /usr/local/bin/httpx      go-module
-*artex-worker*  /usr/local/bin/subfinder  go-module
-*artex-worker*  /usr/local/bin/katana     go-module
-*artex-worker*  /usr/local/bin/ffuf       go-module
-*artex-worker*  /usr/local/bin/dalfox     go-module
+# Decided by the owner on 2026-12-06.
+*artex-worker*  /usr/local/bin/nuclei     go-module  2026-12-06
+*artex-worker*  /usr/local/bin/httpx      go-module  2026-12-06
+*artex-worker*  /usr/local/bin/subfinder  go-module  2026-12-06
+*artex-worker*  /usr/local/bin/katana     go-module  2026-12-06
+*artex-worker*  /usr/local/bin/ffuf       go-module  2026-12-06
+*artex-worker*  /usr/local/bin/dalfox     go-module  2026-12-06

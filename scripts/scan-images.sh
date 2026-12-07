@@ -17,6 +17,9 @@
 # or above that severity; with SCAN_ONLY_FIXED=1 only matches that have a fixed
 # version count. Matches listed in docker/scan-exempt.txt (SCAN_EXEMPT_FILE) never
 # fail; they are counted separately. CI uses SCAN_FAIL_ON=high SCAN_ONLY_FIXED=1.
+# Every exemption carries the date it was last reviewed; one older than
+# SCAN_EXEMPT_MAX_AGE_DAYS (default 60) is a warning in the summary (and a GitHub
+# annotation), not a failure. SCAN_TODAY=YYYY-MM-DD overrides today's date (tests).
 set -euo pipefail
 
 SYFT_IMAGE="anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
@@ -62,13 +65,29 @@ for img in "$@"; do
     "sbom:/sbom/$name.syft.json" -q -o json > "$out/grype/$name.json"
 done
 
-python3 -I - "$out" "$fail_on" "$only_fixed" "$exempt_file" "$@" <<'PY'
-import fnmatch, json, os, sys
-out, fail_on, only_fixed, exempt_file, images = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4], sys.argv[5:]
+python3 -I - "$out" "$fail_on" "$only_fixed" "$exempt_file" "${SCAN_EXEMPT_MAX_AGE_DAYS:-60}" "${SCAN_TODAY:-}" "$@" <<'PY'
+import datetime, fnmatch, json, os, sys
+out, fail_on, only_fixed, exempt_file, max_age, today, images = (
+    sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4], int(sys.argv[5]), sys.argv[6], sys.argv[7:])
+today = datetime.date.fromisoformat(today) if today else datetime.date.today()
 order = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 rank = {s: i for i, s in enumerate(order)}
 limit = rank[fail_on.capitalize()] if fail_on else -1
-exempt = [l.split() for l in open(exempt_file) if l.strip() and not l.lstrip().startswith("#")]
+exempt, warnings = [], []
+for n, l in enumerate(open(exempt_file), 1):
+    if not l.strip() or l.lstrip().startswith("#"):
+        continue
+    f = l.split()
+    try:
+        reviewed = datetime.date.fromisoformat(f[3])
+        assert len(f) == 4
+    except (IndexError, ValueError, AssertionError):
+        sys.exit(f"{exempt_file}:{n}: expected IMAGE-GLOB PATH-GLOB ARTIFACT-TYPE REVIEWED(YYYY-MM-DD): {l.strip()}")
+    exempt.append(f[:3])
+    age = (today - reviewed).days
+    if age > max_age:
+        warnings.append(f"exemption {f[0]} {f[1]} {f[2]} was last reviewed {f[3]}, {age} days ago "
+                        f"(more than {max_age}): review it and update its date ({os.path.basename(exempt_file)}:{n})")
 def is_exempt(img, art):
     paths = [l["path"] for l in art.get("locations", [])]
     return any(fnmatch.fnmatch(img, ig) and art["type"] == t and any(fnmatch.fnmatch(p, pg) for p in paths)
@@ -103,6 +122,11 @@ for img in images:
             failing.append(f"{img}: {r['sev']} {vid} {r['type']} {pkg} {ver} (fix: {r['fix'] or 'none'})")
     lines.append(f"| `{img}` | {pkgs} | " + " | ".join(str(count[s]) for s in order) + f" | {fixed} | {bad} | {ex} |")
 summary = "\n".join(lines) + "\n"
+if warnings:
+    summary += "\n> [!WARNING]\n> Stale exemptions:\n" + "".join(f"> - {w}\n" for w in warnings)
+    if os.environ.get("GITHUB_ACTIONS"):
+        for w in warnings:
+            print(f"::warning title=Stale scan exemption::{w}")
 if failing:
     summary += "\nFailing matches:\n\n" + "\n".join(f"- {f}" for f in failing) + "\n"
 open(f"{out}/summary.md", "w").write(summary)

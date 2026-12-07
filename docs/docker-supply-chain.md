@@ -567,6 +567,77 @@ signing step reads. Not yet run on GitHub. First release on the fork: GHCR creat
 new packages **private**, so the anonymous-pull check fails until each of the five
 packages is set to Public (once), then the failed jobs are re-run.
 
+First dry run (run 47791776021 on `7de011d0`, `workflow_dispatch` from the branch, no
+cache): `frontend` and four images (runner, worker, egress-proxy, egress-guard) built
+for both platforms. Two failures, both fixed:
+- `binaries (darwin, amd64)`: the version names the zips and the SBOM, and the branch
+  name `ci/phase-5-images` made them paths (`zip` exit 12; the matrix then cancelled the
+  rest). Upstream only ever dispatched from `main`. Now `ARTEX_RELEASE_VERSION` is the
+  tag on a release and `dryrun-<sha>` on a manual run.
+- the panel's **linux/arm64** build: Chromium's smoke test aborted under QEMU (its GPU
+  and renderer child processes die with `SIGTRAP`, `ptrace: Function not implemented`,
+  then "GPU process isn't usable. Goodbye."). This was the first arm64 build of the
+  phase 3 panel. The `ldd` check (every shared library resolves) still runs for every
+  platform; the headless render runs on native builds only (`TARGETARCH` =
+  `BUILDARCH`) and an emulated build prints that it skipped it. Gap: Chromium has not
+  yet run on real arm64 hardware. GitHub's native arm64 runners for public
+  repositories would close it (and speed up the arm64 builds); not done in this phase.
+
+**FreeRDP and the snapshot bump.** The next CI run (47791676284) failed its scan gate on
+156 matches, all `libfreerdp2-2`/`libwinpr2-2` in the worker (hydra's RDP support):
+Debian published `2.11.7+dfsg1-6~deb12u2` to `bookworm-security` at 2026-12-06 02:43 UTC,
+after our instant, and grype's database learned of it overnight. The threshold did what
+it is for. Fix (owner's decision): `DEBIAN_SNAPSHOT` 20261205T000000Z ->
+**20261207T000000Z**, following section 7 (served: all three suites 200;
+egress-guard's six pins unchanged at the new instant). What moved (`dpkg-query -W`,
+old-snapshot images rebuilt from cache vs new): **two packages, both in the worker**,
+`libfreerdp2-2` and `libwinpr2-2` `deb12u1` -> `deb12u2`; panel, runner, egress-proxy and
+egress-guard unchanged. Checker OK; egress-guard `selftest.sh` pass=10 fail=0; scan with
+the threshold: 0 failing in every image, worker Critical 149 -> 103 and High
+1058 -> 948. The native amd64 panel build still runs the headless render.
+
+**Update check and release link point at the fork.** `server/update_check.go` asked
+`BaaRai/ARTEX`'s latest release and the web UI linked to its Releases page, so users of
+this fork were sent to binaries our workflow did not build. Both now use
+`ErnstBecker/ARTEX` (opt-in check unchanged: `ARTEX_UPDATE_CHECK=1`).
+
+**Step 4, prebuilt images by digest.** The ghcr install path is back, for our images only:
+- `docker-compose.ghcr.yml`: `artex`, `artex-runner` and the build-only `artex-worker`
+  and `artex-egress-proxy` get `build: !reset null` and
+  `image: ${ARTEX_..._IMAGE:?...}`, required variables with no default.
+  `docker-compose.ghcr-egress.yml` does the same for `egress-guard` (separate, because
+  that service exists only with the egress overlay). Values come from the release's
+  `artex-images.env`; without it compose stops ("required variable ARTEX_IMAGE is
+  missing") instead of falling back to a tag or a local build. The runner never pulls,
+  so `--profile build-only pull` fetches the worker and proxy; the runner gets their
+  digests through the same `ARTEX_WORKER_IMAGE`/`ARTEX_EGRESS_PROXY_IMAGE`.
+- `scripts/verify-images.sh [-r OWNER/REPO] [-p] artex-images.env` fails closed unless
+  the file has exactly the five keys, each `ghcr.io/<owner>/<expected name>@sha256:<64
+  hex>`, and `cosign verify` accepts each image for
+  `^https://github\.com/(?i:OWNER/REPO)/\.github/workflows/release\.yml@refs/tags/v[0-9]`
+  and issuer `https://token.actions.githubusercontent.com`; with `gh`, it also requires
+  the provenance attestation (`--signer-workflow` the same file). OWNER/REPO defaults to
+  the checkout's `origin`. Without cosign on PATH it runs cosign's official image
+  (v3.1.5, pinned by digest). Tested: another namespace, a tag instead of a digest, a
+  missing key and an extra line are rejected before any network call; well-formed but
+  unsigned references fail at `cosign verify` (through the container fallback, after a
+  bug where `command -v` found the script's own `cosign` function was fixed with
+  `type -P`). Positive verification needs the first real release.
+- Checker: `compose-image` now treats `build: !reset` as no build, and accepts a pulled
+  image only as postgres by digest or `${ARTEX_..._IMAGE:?...}`. Tested in a scratch
+  repository: both ghcr overlays pass; a tag, a literal digest, a variable with a
+  default and a variable of another name all fail.
+- `docker compose ... config` with a sample `artex-images.env`: all five services use
+  the digests, none has a build section, the runner's `ARTEX_WORKER_IMAGE` is the worker
+  digest.
+- README and INSTALL.md: new INSTALL section "Prebuilt images (ghcr, signed)" (verify,
+  pull by digest, `up`; the manual `cosign verify` and `gh attestation verify` commands;
+  egress and update notes). Option 3 "prebuilt binaries" points at this fork's Releases
+  and `gh attestation verify <zip> --repo ErnstBecker/ARTEX --signer-workflow
+  .../release.yml`; clone URLs and the release/CI/Go badges point at the fork (the
+  license badge is unchanged); `docs/SANDBOX.md` and `.env.example` no longer say Docker
+  installs are always a local build.
+
 ## 6. Open decisions
 
 - ~~**Ghidra:**~~ **Decided (phase 3): overlay removed.** The Go client and `ghidra_*` tools stay and answer "not configured"; an operator-run sidecar still works through `ARTEX_GHIDRA_URL`.

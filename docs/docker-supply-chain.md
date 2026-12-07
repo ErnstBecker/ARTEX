@@ -10,14 +10,14 @@ Survey of `main` at `7d0605d9`, 2026-12-06. Phases 1 and 2 (section 5) applied o
 
 | Image | Dockerfile | Bases | Role | Secrets? |
 |---|---|---|---|---|
-| `artex:local` (panel) | `Dockerfile` | `node:22-bookworm-slim`, `golang:1.26.11-bookworm`, `debian:bookworm-slim`, `python:3.12-slim-bookworm` | UI, API, orchestration, shared browser | **Yes**: LLM keys, Postgres password, JWT, `secret.key` |
+| `artex:local` (panel) | `Dockerfile` | `node:22-bookworm-slim`, `golang:1.26.11-bookworm`, `debian:bookworm-slim`, `python:3.12-slim-bookworm` | UI, API, orchestration, shared browser (Chromium only since phase 3; no toolbox) | **Yes**: LLM keys, Postgres password, JWT, `secret.key` |
 | `artex-runner:local` | `Dockerfile.runner` | `golang`, `debian:bookworm-slim` | Creates containers through `docker.sock` | Runner token + **root on the host** |
-| `artex-worker:local` | `Dockerfile.worker` | `golang`, `debian:bookworm-slim` | Runs the agent's commands | No |
+| `artex-worker:local` | `Dockerfile.worker` | `golang`, `debian:bookworm-slim` | Runs the agent's commands; holds the recon toolbox (phase 3) | No |
 | `artex-egress-proxy:local` | `Dockerfile.egress-proxy` | `golang`, `debian:bookworm-slim` | The worker's only way out | No |
 | `artex-egress-guard:local` (optional) | `egress-guard/Dockerfile` | `debian:bookworm-slim` (was `alpine:3.20`, end-of-life) | Host firewall | `NET_ADMIN` + host network |
 | `postgres:16-alpine` | none (pulled, by digest) | — | Database | Data of every task |
-| `biniamfd/ghidra-headless-rest:1.2.1` (optional) | none (pulled) | unknown | Binary analysis | No |
-| `ghcr.io/baarai/artex*` (optional) | none (pulled) | upstream build | Alternative to building locally | same as above |
+| ~~`biniamfd/ghidra-headless-rest:1.2.1` (optional)~~ | removed in phase 3 (overlay deleted) | — | — | — |
+| ~~`ghcr.io/baarai/artex*` (optional)~~ | removed in phase 3 (`docker-compose.ghcr.yml` deleted; phase 5 recreates it for our own signed images by digest) | — | — | — |
 
 Every Docker Hub base image is pinned by **sha256 digest**.
 ~~`docker-compose.bench.yml` references `Dockerfile.bench`, which does not exist in the repo.~~
@@ -36,31 +36,31 @@ TLS only, the version can change and nothing is checked.
 | 1 | all | Base images | Docker Hub (official) | sha256 digest | strong |
 | 2 | `Dockerfile:22` | Frontend deps | registry.npmjs.org | `package-lock.json` (747 `integrity` entries), `npm ci --ignore-scripts` | strong |
 | 3 | `Dockerfile:34`, runner, worker, proxy | Go modules | proxy.golang.org | `go.sum` + sum.golang.org | strong |
-| 4 | `Dockerfile:124-135` | nuclei, httpx, subfinder, katana, ffuf, dalfox | GitHub Releases | version + per-arch sha256 | strong |
-| 5 | `Dockerfile:136` | sqlmap | GitHub (git clone) | tag + asserted commit | strong |
-| 6 | `Dockerfile:156` | nuclei-templates | GitHub (git clone) | tag + asserted commit | strong |
-| 7 | `Dockerfile`, `node-fetch` stage | Node 22.23.4 | nodejs.org | per-arch sha256 **and** OpenPGP signature of `SHASUMS256.txt.asc` by a release key pinned in `docker/node/` (phase 2) | strong |
-| 8 | `Dockerfile:256` | bbot and its dependencies | PyPI | `requirements-bbot.lock` with `--require-hashes` | strong |
+| 4 | `Dockerfile.worker`, tools stage (was `Dockerfile`; same pins, phase 3) | nuclei, httpx, subfinder, katana, ffuf, dalfox | GitHub Releases | version + per-arch sha256 | strong |
+| 5 | `Dockerfile.worker`, tools stage | sqlmap | GitHub (git clone) | tag + asserted commit | strong |
+| 6 | `Dockerfile.worker`, nuclei templates stage | nuclei-templates | GitHub (git clone) | tag + asserted commit | strong |
+| 7 | ~~`Dockerfile`, `node-fetch` stage~~ removed with Node in phase 3; `docker/node/` keys kept for the next phase | Node 22.23.4 | nodejs.org | per-arch sha256 **and** OpenPGP signature of `SHASUMS256.txt.asc` by a release key pinned in `docker/node/` (phase 2) | strong |
+| 8 | ~~`Dockerfile` bbot block~~ removed in phase 3 | bbot and its dependencies | PyPI | `requirements-bbot.lock` with `--require-hashes` | strong |
 | 9 | every Debian stage that runs apt | `apt` packages | snapshot.debian.org at `DEBIAN_SNAPSHOT` | archive frozen at one instant, set once per Dockerfile; Debian GPG signature (phase 2; was deb.debian.org, no version) | strong |
 | 10 | `egress-guard/Dockerfile` | dnsmasq-base, iptables, ipset, bash, tini, iproute2 | snapshot.debian.org | snapshot **and** exact package versions; Debian GPG signature (phase 2; was Alpine, no version) | strong |
-| 11 | `Dockerfile:177` | requests, bs4, lxml, urllib3, pyyaml, jinja2, colorama, tqdm (+ certifi, charset-normalizer, idna, markupsafe, soupsieve) | PyPI | `requirements-runtime.lock` (13 packages, all files hashed), `--require-hashes --only-binary=:all:` | strong (phase 1; was weak) |
-| 12 | `Dockerfile` (Playwright block) | `@playwright/mcp`, `@playwright/cli`, `playwright` | registry.npmjs.org | `docker/playwright/package-lock.json` (7 packages, `integrity` on each), `npm ci --ignore-scripts`; build asserts installed versions = Dockerfile ARGs | strong (phase 1; was weak) |
-| 13 | `Dockerfile:298-299` | Chromium (2 builds) + system deps (`--with-deps`) | Playwright CDN + apt | no hash in the repo | weak |
-| 14 | `Dockerfile:267` | `bbot -y --install-all-deps` | many (apt, pip, GitHub, git) through the bbot modules' Ansible tasks | **nothing pinned in the repo**; the Dockerfile comment itself says module extras are resolved at build time | **unknown** |
-| 15 | `Dockerfile` (bbot block) | chromium (arm64 only) | apt, snapshot | snapshot (phase 2) | strong |
+| 11 | `Dockerfile.worker` apt list (phase 3; was a hashed pip lock in `Dockerfile`) | python3-requests, -bs4, -lxml, -yaml, -jinja2, -colorama, -tqdm | snapshot.debian.org | Debian snapshot (row 9); `requirements-runtime.{in,lock}` and the pip step are gone | strong |
+| 12 | ~~`Dockerfile` (Playwright block)~~ not installed in any image since phase 3; `docker/playwright/` kept for the next phase | `@playwright/mcp`, `@playwright/cli`, `playwright` | registry.npmjs.org | `docker/playwright/package-lock.json` (7 packages, `integrity` on each), `npm ci --ignore-scripts`; build asserts installed versions = Dockerfile ARGs | strong (phase 1; was weak) |
+| 13 | `Dockerfile`, `chromium-fetch` stage | Chromium 159.0.8154.6 (one build, was 2) + its system deps | Playwright CDN + apt snapshot | per-arch sha256 ARGs; deps from the snapshot (phase 3) | strong |
+| 14 | ~~`Dockerfile` bbot block~~ removed in phase 3 | `bbot -y --install-all-deps` | many (apt, pip, GitHub, git) through the bbot modules' Ansible tasks | **nothing pinned in the repo**; the Dockerfile comment itself says module extras are resolved at build time | **unknown** |
+| 15 | ~~`Dockerfile` (bbot block)~~ removed in phase 3 | chromium (arm64 only) | apt, snapshot | snapshot (phase 2) | strong |
 
 ### Runtime / install
 
 | # | Where | What | Origin | Verification |
 |---|---|---|---|---|
-| 16 | `docker-compose.ghcr.yml` | Prebuilt images | `ghcr.io/baarai` | tag (not digest); a Sigstore attestation exists but the compose file does not check it |
-| 17 | `docker-compose.ghidra.yml` | Ghidra REST | `biniamfd/…` (an individual's Docker Hub account) | digest pinned, contents not audited |
+| 16 | ~~`docker-compose.ghcr.yml`~~ removed in phase 3 | Prebuilt images | `ghcr.io/baarai` | tag (not digest); a Sigstore attestation exists but the compose file does not check it |
+| 17 | ~~`docker-compose.ghidra.yml`~~ removed in phase 3 | Ghidra REST | `biniamfd/…` (an individual's Docker Hub account) | digest pinned, contents not audited |
 | 18 | `install.sh:142` | Docker Engine | `curl get.docker.com \| sh` | weak |
 | 19 | `install.sh:315` | Postgres | `postgres:16-alpine` | digest, same as `docker-compose.yml` (phase 1; was tag only) |
 
 ## 3. Risks, by priority
 
-1. **`bbot --install-all-deps` (#14).** The biggest black box: it downloads
+1. ~~**`bbot --install-all-deps` (#14).**~~ Fixed in phase 3: bbot is out of every image (it returns in the next phase with selected modules and hashed deps). The biggest black box: it downloads
    binaries and packages during the build with nothing pinned here, and the
    result lands in the image that holds the secrets. Observed in the phase 1
    builds: it installs dependencies for **142 modules** (Ansible collections,
@@ -73,9 +73,9 @@ TLS only, the version can change and nothing is checked.
    (0.1.12-0.1.25) release depends on an exact **alpha** `playwright`/`playwright-core`
    (currently `1.66.0-alpha-2026-11-18`); no stable combination exists, so the alpha
    stays, now pinned by integrity hash.
-3. **Playwright's Chromium (#13).** A large binary with no pinned hash, also in the panel image.
+3. ~~**Playwright's Chromium (#13).**~~ Fixed in phase 3: one Chromium build, pinned by sha256 per architecture. Residual: Google publishes no linux-arm64 build, so the arm64 zip has a single source (the Playwright CDN); the amd64 zip is byte-identical on Google's bucket.
 4. ~~**`pip install` without hashes (#11).**~~ Fixed in phase 1.
-5. **Offensive toolbox in the panel image.** hashcat, hydra, impacket, bbot,
+5. ~~**Offensive toolbox in the panel image.**~~ Fixed in phase 3 (moved to the worker). hashcat, hydra, impacket, bbot,
    chromium and so on greatly widen the attack surface of the only image that
    holds secrets. The worker, where commands actually run under
    `ARTEX_SANDBOX=required`, has only the basics.
@@ -85,7 +85,7 @@ TLS only, the version can change and nothing is checked.
    snapshot at all; they change only with the base image digest.
 7. **Digests chosen upstream (#1, #4, #7).** The mechanism is strong, but the
    values came from the upstream author. They need one independent re-check.
-8. **Third-party prebuilt images (#16, #17).** Full trust in someone else's build.
+8. ~~**Third-party prebuilt images (#16, #17).**~~ Fixed in phase 3: both compose files that pulled them are gone, and the `compose-image` rule keeps it that way. Docker installs are always a local build until phase 5 publishes our own signed images.
 
 ## 4. Rewrite principles
 
@@ -112,9 +112,9 @@ TLS only, the version can change and nothing is checked.
 |---|---|---|
 | 1 ✅ | Re-check existing digests and sha256s; hashed lock for the runtime pip install; dedicated lockfile for Playwright (`npm ci` in its own directory); digest in `install.sh`; remove `docker-compose.bench.yml` | low |
 | 2 ✅ | apt/apk from a fixed-date snapshot; Node signature check; check script in CI | low |
-| 3 | Replace `bbot --install-all-deps` with explicit dependencies (or drop bbot); Chromium downloaded with a pinned sha256 | medium |
-| 4 | Move the toolbox from the panel to the worker; end-to-end task testing | high |
-| 5 | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry | low |
+| 3+4 ✅ | Merged. Toolbox moved from the panel to the worker (same pins); bbot and Playwright out of every image; Chromium only in the panel, pinned by sha256; dynamic installers are check failures; Ghidra overlay removed; compose `image:` rule; end-to-end task test before and after | high |
+| 4b (next) | Bring back, **in the worker**: Playwright (`docker/playwright/` lockfile with `npm ci`, Node from the signed `node-fetch` stage, the pinned Chromium instead of `playwright install`) and bbot (selected modules only, every module dependency hashed, no `--install-all-deps`) | medium |
+| 5 | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry; recreate `docker-compose.ghcr.yml` pointing at those images by digest (and teach the `compose-image` rule to accept them) | low |
 | 6 | Move every image from Debian 12 bookworm to Debian 13 trixie (see below) | medium |
 
 ### Future task: Debian 13 trixie (phase 6, after phase 5)
@@ -222,10 +222,169 @@ Residuals found in phase 2, not yet handled:
 - snapshot.debian.org becomes a build dependency: if it is down or throttles, the
   build fails (it does not fall back to deb.debian.org). apt retries 5 times.
 
+### Phase 3 (merged phases 3 + 4): baseline, before any change (2026-12-06)
+
+Finding that triggered the merge: with `ARTEX_SANDBOX=required` (the default) the
+agent's Bash always runs in the worker (`agent/sandbox.go` `sandboxBashTool`, no local
+fallback), custom command/script tools also run there (`server/customtool.go`), and
+every stdio MCP, `playwright-mcp` included, is skipped on the panel
+(`server/assembly.go`). The panel's toolbox is therefore unreachable by agents.
+
+Panel-process use of the panel image (from the code): Go starts only `artex-exec-wrap`
+(worker), `bash` (isolation probe), a Python interpreter for custom scripts (local only
+in `ARTEX_SANDBOX=off`; in required mode `customtool.go` still requires one to be
+detectable on the panel before dispatching to the worker) and Chromium for the opt-in
+shared browser (`ARTEX_SHARED_BROWSER`, off in every compose file). Nothing in Go reads
+`/opt/wordlists`, sqlmap, nuclei-templates or bbot (`ingest_bbot` only parses JSONL).
+
+Baseline = commit `28a71688` built as `artex:baseline` and `artex-worker:baseline`.
+
+**Before**, `command -v` as uid 10001 in each image, and the same probe run by the agent's
+Bash in a real required-mode task (scripted LLM, see below):
+
+| Tool | panel image | worker image | agent Bash in a task (required) |
+|---|---|---|---|
+| nuclei, httpx, subfinder, katana, ffuf, dalfox, sqlmap | present | missing | **missing** |
+| bbot | present | missing | **missing** |
+| hydra, hashcat | present | missing | **missing** |
+| nmap | present | present | present |
+| node, playwright-cli, playwright-mcp | present | missing | **missing** |
+| `import requests, bs4, lxml, yaml, jinja2` | OK | fails (`No module named 'requests'`) | **fails** |
+| shared browser `POST /api/browser/start` | HTTP 200, running | — | — |
+
+The task's Bash ran as `10001:10001` in a worker container, as expected.
+
+How the task was run: compose stack from the baseline worktree with a scripted
+OpenAI-compatible LLM (no external key): its "model" answers the goal decomposer with
+one `set_goals` call and any agent that offers `Bash` with one Bash call running the
+probe; everything after the model (task API, planner, worker agent, `sandboxBashTool`,
+runner, egress proxy, worker) is the real code path. The same script runs the "after"
+check.
+
+### Phase 3 results (2026-12-06)
+
+**Panel (`Dockerfile`).** Removed: the tools and nuclei-templates stages, sqlmap,
+wordlists, the offensive apt list, the pip step (`requirements-runtime.in`/`.lock`
+deleted), Node (`node-fetch` stage), the bbot block and the Playwright block. Kept:
+the `python:3.12-slim-bookworm` base (`server/customtool.go` requires a Python
+interpreter on the panel before it dispatches a custom script to the worker), the
+executor user, the setuid strip, skills. Added: a `chromium-fetch` stage that downloads
+Chromium 159.0.8154.6 (the build Playwright revision 1255 installed before) from
+`cdn.playwright.dev/builds/cft/…` and fails unless the zip matches a pinned sha256 per
+architecture:
+
+| Arch | Zip | sha256 | Sources checked |
+|---|---|---|---|
+| amd64 | `linux64/chrome-linux64.zip` | `370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596` | Playwright CDN and Google's `chrome-for-testing-public`: identical |
+| arm64 | `linux-arm64/chrome-linux-arm64.zip` | `4a9ea5f9422e268fff9df19908365b6d1e92da154607d0f90c7138cf6c42ce38` | Playwright CDN only (Google publishes no linux-arm64) |
+
+The unpacked amd64 `chrome` is byte-identical to the baseline image's
+`/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`. Its system libraries
+and fonts are the list `playwright install --with-deps chromium` installs on debian12
+(playwright-core `nativeDeps`, unchanged), now from the snapshot. `ENV
+ARTEX_BROWSER_EXECUTABLE=/opt/chromium/chrome`, which `findChromium`
+(`server/sharedbrowser.go`) reads first, so no Go change. The build fails if `ldd`
+finds a missing library or a headless `--dump-dom about:blank` fails.
+`server/playwright_pins_test.go` now reads the pins from `docker/playwright/package.json`
+(the Dockerfile has no `PLAYWRIGHT_*` ARGs any more).
+
+**Worker (`Dockerfile.worker`).** Gained the tools stage and the nuclei-templates stage
+moved verbatim (all 22 version/sha256/commit ARGs diffed identical against `28a71688`),
+`/opt/sqlmap`, `/opt/nuclei-templates` with `NUCLEI_TEMPLATES_DIR` and
+`DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD`, and from the snapshot: the panel's former
+apt list (hashcat, hydra, john, ncrack, ssh-audit, sshpass, arp-scan, arping, fping,
+netdiscover, nfs-common, rpcbind, ripgrep, wget, vim, whois, …), python3-impacket,
+-paramiko, -scapy, the seven libraries that replace the pip lock, and
+python-is-python3 (sqlmap runs through `#!/usr/bin/env python`). Still uid 10001 by
+default, 0 setuid/setgid files. The Python libraries are now Debian bookworm's
+versions on the worker's Python 3.11.2: requests 2.28.1, beautifulsoup4 4.11.2, lxml
+4.9.2, PyYAML 6.0, Jinja2 3.1.2, colorama 0.4.6, tqdm 4.64.1 (the pip lock had requests
+2.32.3, lxml 5.3.0, …; older, but security-patched by Debian and pinned by the snapshot).
+
+**Image sizes:** panel 5.22 GB → 976 MB; worker 290 MB → 1.6 GB.
+
+**bbot when absent.** `skills/bbot-recon/SKILL.md` gained gate 0: `command -v bbot`;
+if missing, stop, do not install it, say so in one sentence and use
+subfinder/httpx/katana/ffuf/nuclei. `ingest_bbot` on a missing file now says that bbot
+is not in the stock worker image (test `TestIngestBbotMissingFileExplainsAbsence`).
+
+**Ghidra.** `docker-compose.ghidra.yml` and its README/`.env.example` sections are
+removed; `docs/ghidra.md` now describes an operator-run sidecar only.
+`ghidra/compose_test.go` checks that the overlay stays gone and `docker-compose.yml`
+wires no `ARTEX_GHIDRA_URL`; `TestGhidraTools_ReportNotConfigured` still passes.
+
+**`check-supply-chain.sh`.** `--install-all-deps` and `playwright install` are now
+FAIL (`dynamic-installer`), no WARN level remains. New `compose-image` rule: a compose
+service with `image:` and no `build:` fails unless it is postgres pinned by
+`@sha256`. Negative tests: the `28a71688` Dockerfile fails twice (bbot, playwright);
+the removed Ghidra overlay and an unpinned `postgres:16-alpine` fail; a quoted,
+commented, digest-pinned postgres passes. It first failed only on
+`docker-compose.ghcr.yml` (4 services, `ghcr.io/baarai/*` by tag); that file was then
+removed (decision below), and the check passes with zero failures and zero warnings.
+The rule covers deployment compose files (`docker-compose*.yml`, `compose*.yml`), not
+the e2e overlay `scripts/e2e/override.yml`, whose only pulled image (the mock LLM's
+Python) is pinned by the panel's own digest. shellcheck `-S warning` clean.
+
+**GHCR compose removed.** `docker-compose.ghcr.yml` is deleted; README, INSTALL.md,
+docs/SANDBOX.md, `.env.example` (`ARTEX_IMAGE_TAG`), the Desktop/sandbox overlays and
+the installation issue template now say that Docker installs are always a local build
+(the standalone `docker run` example builds `artex:local` too). Phase 5 recreates it
+pointing at our own signed images by digest. `.github/workflows/release.yml` still
+publishes upstream-named images; it is phase 5's to rewrite.
+
+**playwright-cli when absent.** `skills/playwright-cli/SKILL.md` got the same gate as
+bbot: `command -v playwright-cli` first; if missing, stop, do not install it (no npm,
+npx or `playwright install`), say so in one sentence and continue with installed tools.
+It was already unreachable from the agent's Bash before this phase (before table).
+
+**After**, same probe, same task script, images `artex:local` / `artex-worker:local`:
+
+| Tool | panel image | worker image | agent Bash in a task (required) |
+|---|---|---|---|
+| nuclei, httpx, subfinder, katana, ffuf, dalfox, sqlmap | missing | present | **present** |
+| bbot | missing | missing | missing (dropped, see below) |
+| hydra, hashcat | missing | present | **present** |
+| nmap | missing | present | present |
+| node, playwright-cli, playwright-mcp | missing | missing | missing (dropped, see below) |
+| `import requests, bs4, lxml, yaml, jinja2` | fails | OK | **OK** |
+| shared browser `POST /api/browser/start` | HTTP 200, running | — | — |
+
+Versions printed by the agent's Bash in the task: `Nuclei Engine Version: v3.11.1`,
+httpx `Current Version: v1.12.0`, `ffuf version: 2.3.0`, sqlmap `1.9.9#stable`; it ran
+as `10001:10001` in a fresh `artex-worker:local` container.
+
+Drops, each unavailable to agents in required mode before the change (before table):
+
+| Dropped | Where it was | Why it is safe in required mode | Comes back |
+|---|---|---|---|
+| bbot (`/opt/bbot`, `--install-all-deps`) | panel | agent Bash runs in the worker, which never had it | phase 4b, worker |
+| Node, `playwright`, `playwright-cli`, `playwright-mcp`, Playwright's second Chromium | panel | stdio MCPs (the seeded browser MCP included) are skipped in required mode; agent Bash never saw them | phase 4b, worker |
+| everything listed above, in **`ARTEX_SANDBOX=off`** | panel | **not safe: off mode runs agent commands on the panel, which now has only its base tools** (no toolbox, no Python libraries, no browser MCP). Approved explicitly by the owner on 2026-12-06 | the worker, once off mode is retired or pointed at it |
+
+**E2E script: `scripts/e2e/run.sh`** (kept for phase 4b), with `mock.py` (scripted
+LLM), `override.yml` and `probe-image.sh`:
+
+```bash
+scripts/e2e/run.sh -o /tmp/e2e/after artex:local artex-worker:local
+# against another checkout (e.g. a git worktree of a baseline commit):
+scripts/e2e/run.sh -d /path/to/worktree -o /tmp/e2e/before artex:baseline artex-worker:baseline
+```
+
+It probes both images as uid 10001, runs the task, starts the shared browser and
+tears down in an EXIT trap; shellcheck runs on it in the `supply-chain` CI job. It
+never builds. Lessons built in: task containers the runner starts outlive `compose
+down` and are recovered by label (the first "after" attempt reused the baseline run's
+leftover `artex-worker:baseline` container for task 1, so its output was discarded),
+so the script refuses to start while runner-managed containers exist and removes them
+and their `artex-task-*` networks at teardown; and the base compose file binds
+`./data` and `./keys` relative to itself, so the script keeps all state in
+`OUTDIR/state` instead. The results above were reproduced with the in-repo script.
+
 ## 6. Open decisions
 
-- **Ghidra:** build the image ourselves or remove the overlay.
-- **bbot:** keep it (requires auditing, module by module, what it installs) or remove it.
+- ~~**Ghidra:**~~ **Decided (phase 3): overlay removed.** The Go client and `ghidra_*` tools stay and answer "not configured"; an operator-run sidecar still works through `ARTEX_GHIDRA_URL`.
+- ~~**bbot:**~~ **Decided (phase 3): out of the images now, back in the worker in phase 4b** with selected modules and hashed dependencies.
+- ~~**`docker-compose.ghcr.yml`**~~ **Decided (phase 3): removed.** Docker installs are always a local build; phase 5 recreates it pointing at our own signed images by digest.
 - ~~**Upstream merges:**~~ **Decided: edit the original Dockerfiles.** A conflict on an
   upstream merge forces a review of what upstream changed. Lock contents live in
   files upstream does not have (`requirements-runtime.lock`, `docker/playwright/`),

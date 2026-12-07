@@ -441,12 +441,16 @@ its own variable. The server percent-encodes it into the connection URL, so a pa
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
 
-The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
-`sqlmap`, `ripgrep`, `curl`, `npm`, …), baked nuclei templates
-(`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), bundled ffuf wordlists
+The worker image, where the agent's commands run under the default
+`ARTEX_SANDBOX=required`, includes the scanner toolchain (`nmap`, `nuclei`, `httpx`,
+`subfinder`, `katana`, `ffuf`, `dalfox`, `sqlmap`, `hydra`, `hashcat`, `ripgrep`, `curl`,
+impacket/paramiko/scapy, …), baked nuclei templates
+(`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`) and bundled ffuf wordlists
 (`$WORDLISTS_DIR=/opt/wordlists`: `common.txt`, `api.txt`, `subdomains.txt`,
 `params.txt` — see `wordlists/README.md`; bigger upstream sets via
-`wordlists/fetch-seclists.sh`) and built-in `/app/skills`.
+`wordlists/fetch-seclists.sh`). The panel image holds the server, the built-in
+`/app/skills` and Chromium for the shared browser; with `ARTEX_SANDBOX=off` agent
+commands run there and find only its base tools (see `docs/docker-supply-chain.md`).
 
 #### Docker Desktop on Windows and macOS
 

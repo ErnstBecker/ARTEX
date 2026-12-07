@@ -21,8 +21,11 @@
 #   dynamic-installer  installers that fetch unpinned code at build time:
 #                 bbot --install-all-deps, `playwright install` (download browsers
 #                 with pinned sha256s instead), curl/wget piped into a shell
-#   compose-image a compose service with an image: we do not build (no build:), other
-#                 than postgres pinned by @sha256 digest
+#   compose-image a compose service with an image: we do not build (no build:, or
+#                 build: !reset), other than postgres pinned by @sha256 digest or a
+#                 release image given as a required variable with no default,
+#                 ${ARTEX_..._IMAGE:?...} (docker-compose.ghcr*.yml; the value comes from
+#                 a release's artex-images.env, checked by scripts/verify-images.sh)
 #   release-cache .github/workflows/release.yml uses a shared cache: a gha cache
 #                 (type=gha), any cache-from/cache-to, actions/cache, setup-go without
 #                 cache: false, or setup-node with cache: or without
@@ -149,22 +152,24 @@ if [ -f docker/apt-snapshot.sh ] && [ -f egress-guard/apt-snapshot.sh ] && [ "$#
   fi
 fi
 
-# Compose: every image a service runs is one we build here (the service has build:),
-# except postgres, which must be pinned by digest. A service is a two-space-indented
-# key under the top-level services: key.
+# Compose: every image a service runs is one we build here (the service has build:,
+# and not build: !reset), except postgres, which must be pinned by digest, and the
+# release images of the ghcr overlays, which must be required variables without a
+# default (a missing artex-images.env stops compose instead of falling back to a tag).
+# A service is a two-space-indented key under the top-level services: key.
 if [ "$#" -eq 0 ]; then
   mapfile -t composes < <(git ls-files | grep -E '(^|/)(docker-)?compose[^/]*\.ya?ml$')
   for f in "${composes[@]}"; do
     out="$(awk -v FILE="$f" '
       function flush() {
-        if (svc != "" && img != "" && !built && img !~ /^postgres:[^@ ]*@sha256:[0-9a-f]{64}$/)
+        if (svc != "" && img != "" && !built && img !~ /^postgres:[^@ ]*@sha256:[0-9a-f]{64}$/ && img !~ /^\$\{ARTEX_([A-Z_]+_)?IMAGE:\?[^}]*\}$/)
           printf "FAIL %s:%d [compose-image] service %s pulls an image we do not build: %s\n", FILE, imgline, svc, img
         svc = ""; img = ""; built = 0
       }
       /^[^ \t#]/ { flush(); top = $0; sub(/:.*/, "", top); next }
       top != "services" { next }
       /^  [A-Za-z0-9_.-]+:[ \t]*$/ { flush(); svc = $1; sub(/:$/, "", svc); next }
-      svc != "" && /^    build:/ { built = 1 }
+      svc != "" && /^    build:/ { built = ($0 !~ /!reset/) }
       svc != "" && /^    image:/ {
         img = $0; sub(/^    image:[ \t]*/, "", img); sub(/[ \t]+#.*$/, "", img); gsub(/["\047]/, "", img); imgline = NR
       }

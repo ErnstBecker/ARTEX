@@ -1,0 +1,13 @@
+# The egress allowlist (docker-compose.egress.yml) with the release's egress-guard
+# image, by digest, instead of a local build. Add it after both of these:
+#
+#   docker compose --env-file .env --env-file artex-images.env \
+#     -f docker-compose.yml -f docker-compose.egress.yml \
+#     -f docker-compose.ghcr.yml -f docker-compose.ghcr-egress.yml up -d
+#
+# A separate file because egress-guard exists only with the egress overlay: defining it
+# in docker-compose.ghcr.yml would start a bare egress-guard without it.
+services:
+  egress-guard:
+    build: !reset null
+    image: ${ARTEX_EGRESS_GUARD_IMAGE:?set by artex-images.env from a release; run scripts/verify-images.sh first}

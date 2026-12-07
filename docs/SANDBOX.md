@@ -40,8 +40,9 @@ from disposable per-task **worker** containers (`artex-worker:local`).
 
 ## Running with the sandbox
 
-The runner, worker and proxy are part of `docker-compose.yml` (Docker installs
-are always a local build). `install.sh` and `update.sh` generate
+The runner, worker and proxy are part of `docker-compose.yml` (built locally by
+default; the release images by digest with `docker-compose.ghcr.yml`, see
+INSTALL.md, "Prebuilt images"). `install.sh` and `update.sh` generate
 `ARTEX_RUNNER_TOKEN` and build the three images:
 
 ```bash

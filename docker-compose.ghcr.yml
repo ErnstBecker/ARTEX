@@ -1,0 +1,34 @@
+# Prebuilt images instead of a local build: this fork's release images, by digest only.
+# See INSTALL.md, "Prebuilt images (ghcr, signed)". In short:
+#
+#   scripts/verify-images.sh artex-images.env      # cosign verify; fails closed
+#   docker compose --env-file .env --env-file artex-images.env \
+#     -f docker-compose.yml -f docker-compose.ghcr.yml --profile build-only pull
+#   docker compose --env-file .env --env-file artex-images.env \
+#     -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+#
+# artex-images.env is a release asset (one name@sha256 reference per image, written by
+# .github/workflows/release.yml). Every variable below is required and has no default:
+# without that file compose refuses to start instead of falling back to a tag. The
+# runner never pulls, so the `build-only` pull above is what puts the worker and egress
+# proxy images on the host; the runner then starts them by the same digests
+# (ARTEX_WORKER_IMAGE and ARTEX_EGRESS_PROXY_IMAGE come from the same file).
+#
+# `build: !reset` removes the base file's build sections, so no command can build a
+# local image under these names. Needs Docker Compose 2.24 or newer.
+services:
+  artex:
+    build: !reset null
+    image: ${ARTEX_IMAGE:?set by artex-images.env from a release; run scripts/verify-images.sh first}
+
+  artex-runner:
+    build: !reset null
+    image: ${ARTEX_RUNNER_IMAGE:?set by artex-images.env from a release; run scripts/verify-images.sh first}
+
+  artex-worker:
+    build: !reset null
+    image: ${ARTEX_WORKER_IMAGE:?set by artex-images.env from a release; run scripts/verify-images.sh first}
+
+  artex-egress-proxy:
+    build: !reset null
+    image: ${ARTEX_EGRESS_PROXY_IMAGE:?set by artex-images.env from a release; run scripts/verify-images.sh first}

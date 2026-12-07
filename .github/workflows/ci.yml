@@ -54,13 +54,35 @@ jobs:
               - '.github/**'
               - added: '**'
 
+  # The postgres image the Go tests run against, read from docker-compose.yml: one pin,
+  # so a Dependabot bump there is what these tests run (no second copy to keep in step).
+  postgres-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.read.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: docker-compose.yml
+          sparse-checkout-cone-mode: false
+      - id: read
+        run: |
+          img="$(awk '/^  postgres:/ {p = 1; next} p && /^  [^ ]/ {exit} p && /^    image:/ {print $2; exit}' docker-compose.yml)"
+          if ! [[ "$img" =~ ^postgres:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error file=docker-compose.yml::postgres image is not pinned by digest: '$img'"; exit 1
+          fi
+          echo "image=$img" >> "$GITHUB_OUTPUT"
+
   go:
-    needs: changes
+    needs: [changes, postgres-image]
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # same digest as docker-compose.yml
+        image: ${{ needs.postgres-image.outputs.image }} # docker-compose.yml's, by digest
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
@@ -137,13 +159,13 @@ jobs:
   # day it lands. Once the pinned floor is raised, drop continue-on-error and
   # this becomes a required check.
   go-stable:
-    needs: changes
+    needs: [changes, postgres-image]
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     continue-on-error: true
     services:
       postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # same digest as docker-compose.yml
+        image: ${{ needs.postgres-image.outputs.image }} # docker-compose.yml's, by digest
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass

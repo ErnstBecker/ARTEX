@@ -1,19 +1,30 @@
 ---
 name: bbot-recon
-description: "Invoke this skill when a hunt task needs breadth-first recon on an authorized target: subdomain enumeration, subdomain-takeover surface, archived URLs, parameter mining, IP/ASN enrichment, or when one-shot tools (subfinder, httpx, nuclei) would need manual piping between steps. Runs bbot (recursive event-graph scanner, installed in the image) under hard program-policy gates: passive zero-touch mode when scanners are banned, active modules only when the program allows them."
+description: "Invoke this skill when a hunt task needs breadth-first recon on an authorized target: subdomain enumeration, subdomain-takeover surface, archived URLs, parameter mining, IP/ASN enrichment, or when one-shot tools (subfinder, httpx, nuclei) would need manual piping between steps. Runs bbot (recursive event-graph scanner; NOT installed in the stock worker image, check gate 0 first) under hard program-policy gates: passive zero-touch mode when scanners are banned, active modules only when the program allows them."
 ---
 
 # bbot-recon: recursive recon under program-policy gates
 
-bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.0.2 at
-`/usr/local/bin/bbot`, venv `/opt/bbot`, module dependencies preinstalled in
-the image) chains every discovery into an event graph and emits structured
-JSON. Use it for breadth. Keep the single-purpose tools (subfinder, httpx,
+bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX) chains every discovery
+into an event graph and emits structured JSON. **The stock images do not ship
+bbot**: under `ARTEX_SANDBOX=required` your Bash runs in the worker image, which
+does not include it (it is planned to return with pinned module dependencies; see
+docs/docker-supply-chain.md). Use it for breadth. Keep the single-purpose tools (subfinder, httpx,
 katana, ffuf, nuclei) when you need exact control over individual requests or
 a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
 (`./wordlists/` locally): `common.txt`, `api.txt`, `subdomains.txt`, `params.txt`.
 
 ## Hard gates (read before running anything)
+
+0. **Availability (check first, once)**: run `command -v bbot`. If it prints
+   nothing, bbot is not installed in this environment. **Stop using this skill**:
+   do not install it (no pip, no git clone, no downloads), do not retry, and say
+   in one sentence that bbot is unavailable. Do the same recon with the
+   single-purpose tools that are installed: `subfinder` (subdomains), `httpx`
+   (probing), `katana` (crawling), `ffuf` (content discovery) and `nuclei`
+   (templated checks), within the same gates below. `ingest_bbot` only reads an
+   existing bbot JSONL file; without bbot there is none to ingest unless the
+   operator provided one.
 
 1. **Authorization**: targets and seeds must be inside the task's authorized
    scope. Third-party sources are queried about the target, not exploited.
@@ -33,7 +44,7 @@ a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
    provides a key for a permitted source, pass it via
    `-c modules.<name>.api_key=...` and never echo it.
 5. **Never** run the `kitchen-sink` preset on a live bounty target.
-6. Module deps are preinstalled in the image, so every run passes `--no-deps`.
+6. When bbot is installed (gate 0), its module deps must be preinstalled with it, so every run passes `--no-deps`.
    If a module still complains about a dependency, record it as unavailable
    and continue without it: runtime pip does not work under egress allowlists.
 

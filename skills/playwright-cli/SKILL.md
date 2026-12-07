@@ -1,10 +1,20 @@
 ---
 name: playwright-cli
-description: Automate browser interactions, test web pages and work with Playwright tests.
+description: Automate browser interactions, test web pages and work with Playwright tests. Requires playwright-cli, which the stock worker image does NOT ship; check availability first (gate 0).
 allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 ---
 
 # Browser Automation with playwright-cli
+
+## Availability (check first, once)
+
+Run `command -v playwright-cli`. If it prints nothing, playwright-cli is not
+installed in this environment: under `ARTEX_SANDBOX=required` your Bash runs in the
+worker image, which does not include Playwright yet (it is planned to return there;
+see docs/docker-supply-chain.md). **Stop using this skill**: do not install it (no
+`npm install`, no `npx`, no `playwright install`, no downloads), do not retry, and say
+in one sentence that playwright-cli is unavailable. Continue with the tools that are
+installed (for example `curl`, `httpx` or `katana` for fetching and crawling).
 
 ## Quick start
 

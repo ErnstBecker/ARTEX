@@ -11,7 +11,7 @@ Self-hosted multi-agent offensive security. A planner explores, workers run real
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
 [![Release](https://img.shields.io/github/v/release/ErnstBecker/ARTEX?label=release&color=6b34db)](https://github.com/ErnstBecker/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
+[![License](https://img.shields.io/github/license/ErnstBecker/ARTEX?color=6b34db)](LICENSE)
 [![CI](https://github.com/ErnstBecker/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ErnstBecker/ARTEX/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/github/go-mod/go-version/ErnstBecker/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)

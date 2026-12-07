@@ -13,7 +13,12 @@
 #    planner, worker agent, sandboxBashTool, runner, egress proxy, worker container.
 # 3. Starts the shared browser (POST /api/browser/start) and records the answer.
 # 4. Tears everything down: compose project, runner-managed task containers and
-#    networks, and the per-run state.
+#    network (only this run's task), and the per-run state.
+#
+# It exits non-zero unless the agent's Bash output reached the model and shows every
+# tool in E2E_EXPECT_TOOLS (default: the stock worker toolbox), the Python libraries,
+# uid 10001 and a nuclei engine version; a task container ran WORKER_IMAGE; and the
+# shared browser started (HTTP 200). CI runs it this way (.github/workflows/ci.yml).
 #
 # Results land in OUTDIR (default: a new mktemp directory): image-probe-*.txt,
 # probe-output.txt (what the agent's Bash returned to the model), browser-start.json,
@@ -47,7 +52,9 @@ mkdir -p "$E2E_STATE/data/tasks" "$E2E_STATE/data/egress-audit" "$E2E_STATE/keys
 : > "$E2E_LOG/requests.jsonl"
 export POSTGRES_PASSWORD=e2e-only-pg ARTEX_RUNNER_TOKEN=e2e-only-runner-token
 base=http://127.0.0.1:8787
+expect_tools="${E2E_EXPECT_TOOLS:-nuclei httpx subfinder katana ffuf dalfox sqlmap hydra hashcat nmap}"
 TOKEN=""
+tid=""
 
 dc() { docker compose -p artex-e2e -f "$compose_dir/docker-compose.yml" -f "$E2E_DIR/override.yml" "$@"; }
 api() {
@@ -64,6 +71,14 @@ for img in "$PANEL_IMAGE" "$ARTEX_WORKER_IMAGE"; do
 done
 left="$(docker ps -aq --filter label=artex.managed_by=artex-runner)"
 [ -z "$left" ] || { echo "runner-managed containers already exist (another stack or a leftover): $left" >&2; exit 1; }
+# Another ARTEX stack on this daemon would also share the runner's label-based
+# recovery, so a busy port means "stop the other stack", not "pick another port".
+for port in 8787 8788; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    echo "port $port is in use (another ARTEX stack?); stop it first: runners on one daemon adopt each other's task containers" >&2
+    exit 1
+  fi
+done
 
 echo "== image probe (uid 10001)"
 for pair in "panel:$PANEL_IMAGE" "worker:$ARTEX_WORKER_IMAGE"; do
@@ -76,12 +91,15 @@ done
 teardown() {
   set +e
   echo "== down"
-  docker ps -a --filter label=artex.managed_by=artex-runner --format '{{.Names}} {{.Image}}' > "$out/task-containers.txt"
   dc logs artex > "$out/artex.log" 2>&1
   dc logs artex-runner > "$out/runner.log" 2>&1
   dc down -v > "$out/down.log" 2>&1
-  docker ps -aq --filter label=artex.managed_by=artex-runner | xargs -r docker rm -f >> "$out/down.log" 2>&1
-  docker network ls -q --filter name=artex-task- | xargs -r docker network rm >> "$out/down.log" 2>&1
+  # Only this run's task: its containers carry artex.task=<task id> and its network
+  # is artex-task-<task id>. Never touch another stack's.
+  if [ -n "$tid" ]; then
+    docker ps -aq --filter label=artex.managed_by=artex-runner --filter "label=artex.task=$tid" | xargs -r docker rm -f >> "$out/down.log" 2>&1
+    docker network rm "artex-task-$tid" >> "$out/down.log" 2>&1
+  fi
   # Task files are owned by root and uid 10001; remove them from inside a container.
   docker run --rm --user 0 --entrypoint rm -v "$out:/out" "$ARTEX_WORKER_IMAGE" -rf /out/state
   echo "results: $out"
@@ -127,3 +145,21 @@ echo "agent Bash output:"; sed 's/^/  /' "$out/probe-output.txt"
 echo "== shared browser"
 code="$(api -o "$out/browser-start.json" -w '%{http_code}' -X POST "$base/api/browser/start")"
 echo "browser start HTTP $code: $(head -c 200 "$out/browser-start.json")"
+docker ps -a --filter label=artex.managed_by=artex-runner --filter "label=artex.task=$tid" --format '{{.Names}} {{.Image}}' > "$out/task-containers.txt"
+task_images="$(cut -d' ' -f2 "$out/task-containers.txt")"
+
+echo "== checks"
+failed=0
+check() { local what="$1"; shift; if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failed=1; fi; }
+probe="$out/probe-output.txt"
+check "probe output reached the model" grep -q 'E2E-PROBE-DONE' "$probe"
+for t in $expect_tools; do
+  check "agent Bash finds $t" grep -q "which $t=/" "$probe"
+done
+check "python libraries import" grep -q 'python-libs OK' "$probe"
+check "runs as uid 10001" grep -q 'id=10001:10001' "$probe"
+check "nuclei reports an engine version" grep -qi 'engine version' "$probe"
+check "a task container ran $ARTEX_WORKER_IMAGE" grep -qxF "$ARTEX_WORKER_IMAGE" <<<"$task_images"
+check "shared browser started (HTTP $code)" test "$code" = 200
+[ "$failed" -eq 0 ] || { echo "e2e: FAILED" >&2; exit 1; }
+echo "e2e: OK"

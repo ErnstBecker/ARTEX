@@ -10,10 +10,10 @@
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
-[![Release](https://img.shields.io/github/v/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![Release](https://img.shields.io/github/v/release/ErnstBecker/ARTEX?label=release&color=6b34db)](https://github.com/ErnstBecker/ARTEX/releases)
+[![License](https://img.shields.io/github/license/ErnstBecker/ARTEX?color=6b34db)](LICENSE)
+[![CI](https://github.com/ErnstBecker/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ErnstBecker/ARTEX/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/ErnstBecker/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
 [Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
@@ -49,7 +49,7 @@ justify it, and every autonomous action passes through scope rules, approval gat
 ## Quick start
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
+git clone https://github.com/ErnstBecker/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (and optionally an LLM key)
 docker compose build artex artex-runner
@@ -75,9 +75,10 @@ docker compose logs artex | grep "Setup token"
 > `artex` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
-> Docker installs always build the images locally from this checkout; no prebuilt image is
-> pulled (a signed, digest-pinned option returns in phase 5 of `docs/docker-supply-chain.md`). For
-> all other installation paths (script, binaries, source, release archives), see
+> Docker installs build the images locally from this checkout by default. To run this fork's
+> released images instead (pulled by digest, after a `cosign verify`), see
+> [Prebuilt images (ghcr, signed)](INSTALL.md#prebuilt-images-ghcr-signed). For all other
+> installation paths (script, binaries, source, release archives), see
 > [Installation](#installation).
 
 ---
@@ -363,7 +364,7 @@ worker remains confined to the intent it claimed.
 ### Option 1: one-click install script (recommended)
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
+git clone https://github.com/ErnstBecker/ARTEX.git
 cd ARTEX
 ./install.sh
 ```
@@ -381,15 +382,16 @@ first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 
 ### Option 2: Docker (Compose checkout build)
 
-Docker installs are always a **local build** from this checkout: no prebuilt image is pulled.
-`docker-compose.ghcr.yml` (upstream's `ghcr.io/baarai/*` images, by tag) was removed in the Docker
-supply-chain hardening; phase 5 brings a prebuilt option back, pointing at this fork's own signed
-images by digest (`docs/docker-supply-chain.md`).
+This option is a **local build** from this checkout. The alternative is this fork's released
+images: `docker-compose.ghcr.yml` runs them by digest only, after `scripts/verify-images.sh`
+checks their cosign signatures (see
+[Prebuilt images (ghcr, signed)](INSTALL.md#prebuilt-images-ghcr-signed)). Upstream's
+`ghcr.io/baarai/*` images are not used.
 
 Build from a checkout with Docker Compose:
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
+git clone https://github.com/ErnstBecker/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
 docker compose build artex artex-runner
@@ -511,7 +513,8 @@ Legacy SSE servers usually establish the event stream with `GET /sse` and receiv
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
+Download the zip for your platform from this fork's
+[Releases](https://github.com/ErnstBecker/ARTEX/releases), built only by its release workflow. It
 contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
 
 ```bash
@@ -526,12 +529,13 @@ after a backoff. To keep it in the background: `nohup ./start.sh >artex.log 2>&1
 
 Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `artex-<tag>.cdx.json` (Go modules in the
 linux/amd64 binary, the frontend `package-lock.json`, `go.mod`/`go.sum`), next to the zips. The zips
-also carry a GitHub build provenance attestation. Releases published before this was added have
-neither.
+also carry a GitHub build provenance attestation, signed for this repository's release workflow.
+Upstream's releases (BaaRai/ARTEX) are not built by it; this fork does not republish them.
 
 ```bash
-sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
-gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
+sha256sum -c SHA256SUMS                                # add --ignore-missing if you downloaded only some zips
+gh attestation verify <zip> --repo ErnstBecker/ARTEX \
+  --signer-workflow ErnstBecker/ARTEX/.github/workflows/release.yml   # built by our release workflow
 ```
 
 ### Option 4: build the single binary from source
@@ -924,7 +928,7 @@ Daily cron example (03:20, operator crontab):
 > image (alternatively, bind-mount a host directory of custom skills).
 
 **Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
-public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
+public GitHub releases API for this fork's (ErnstBecker/ARTEX) latest tag, at most once per 24 hours (cached in memory; a
 failed check is not retried within that window). When the release is newer, the web UI shows a
 dismissible strip linking to Releases. The request sends only `User-Agent: artex-update-check`.
 Unset, ARTEX makes no update request and shows no banner.
@@ -972,6 +976,10 @@ same as `./update.sh` does; without it a pull that changed `Dockerfile.worker` o
 
 If you run the panel as a standalone container, rebuild `artex:local` the same way and recreate
 the container with the same `/app/data` and `/app/keys` mounts.
+
+With the prebuilt images, update to a new release instead of building: check out its tag, fetch its
+`artex-images.env`, run `scripts/verify-images.sh artex-images.env`, then the same `pull` and
+`up -d` as in [Prebuilt images (ghcr, signed)](INSTALL.md#prebuilt-images-ghcr-signed).
 
 #### Option 3: prebuilt binaries
 

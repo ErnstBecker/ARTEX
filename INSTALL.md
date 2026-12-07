@@ -8,6 +8,7 @@ add it later in the UI.
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
 | Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
+| Prebuilt images (ghcr, signed) | Docker with Compose 2.24+, cosign (or Docker to run it) | You want this fork's released images instead of building them |
 | Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL | You cannot run Docker or want a single binary |
 
 ## Requirements
@@ -29,7 +30,7 @@ add it later in the UI.
 ## Option 1: one-click script, recommended
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
+git clone https://github.com/ErnstBecker/ARTEX.git
 cd ARTEX
 ./install.sh
 ```
@@ -47,7 +48,7 @@ docker compose logs artex | grep "Setup token"
 ## Option 2: Docker Compose manual
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
+git clone https://github.com/ErnstBecker/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
@@ -120,10 +121,62 @@ not the console afterwards.
 
 - Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
-- Prebuilt Docker images: none. Docker installs are always a local build from the checkout;
-  `docker-compose.ghcr.yml` (upstream's images by tag) was removed, and phase 5 of
-  [`docs/docker-supply-chain.md`](docs/docker-supply-chain.md) recreates it pointing at this
-  fork's own signed images by digest.
+- Prebuilt Docker images: see [Prebuilt images (ghcr, signed)](#prebuilt-images-ghcr-signed).
+
+## Prebuilt images (ghcr, signed)
+
+Instead of building, you can run the images this fork's release workflow built, scanned and
+signed. They are pulled **by digest only**, after a signature check; nothing is pulled by tag.
+The default install (options 1 and 2) still builds locally.
+
+Every release on [Releases](https://github.com/ErnstBecker/ARTEX/releases) attaches
+`artex-images.env`: the five images (panel, runner, worker, egress proxy, egress guard) as
+`ghcr.io/ernstbecker/<name>@sha256:<digest>`. Use the same release for the checkout and the images.
+
+```bash
+git clone https://github.com/ErnstBecker/ARTEX.git && cd ARTEX
+git checkout v0.8.0-rc.1                       # the release you install
+cp .env.example .env                           # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN
+curl -fLO https://github.com/ErnstBecker/ARTEX/releases/download/v0.8.0-rc.1/artex-images.env
+
+# 1. Verify. Fails unless all five are ours, by digest, and signed by this repository's
+#    release workflow; checks their provenance too when gh is installed.
+scripts/verify-images.sh artex-images.env
+
+# 2. Pull by digest (the build-only profile brings the worker and egress proxy images,
+#    which the runner starts per task), then start.
+docker compose --env-file .env --env-file artex-images.env \
+  -f docker-compose.yml -f docker-compose.ghcr.yml --profile build-only pull
+docker compose --env-file .env --env-file artex-images.env \
+  -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+```
+
+What `scripts/verify-images.sh` runs for each image, if you prefer to do it by hand:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/(?i:ErnstBecker/ARTEX)/\.github/workflows/release\.yml@refs/tags/v[0-9]' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/ernstbecker/artex@sha256:<digest>
+gh attestation verify oci://ghcr.io/ernstbecker/artex@sha256:<digest> --repo ErnstBecker/ARTEX
+```
+
+The signature is keyless: Sigstore issued its certificate to the release workflow's GitHub
+identity and logged it publicly; there is no key to trust or leak. Each platform image also
+carries a signed SPDX SBOM (`cosign verify-attestation --type spdxjson` with the same two flags,
+on the platform digest), and the release lists the same digests in `SHA256SUMS`, covered by its
+provenance attestation (`gh attestation verify artex-images.env --repo ErnstBecker/ARTEX`).
+
+Notes:
+- Compose reads `.env` on its own only when no `--env-file` is given, so pass both files. Without
+  `artex-images.env` compose stops ("required variable ARTEX_IMAGE is missing") rather than
+  falling back to a local or tagged image; `docker-compose.ghcr.yml` also removes the build
+  sections, so nothing can build an image under these names.
+- No cosign? `scripts/verify-images.sh` then runs cosign's official image, pinned by digest.
+- With the egress allowlist, add both overlays after the ghcr one:
+  `-f docker-compose.egress.yml -f docker-compose.ghcr-egress.yml`.
+- Update: fetch the new release's `artex-images.env`, check out its tag, verify, pull, `up -d`.
+- The images are linux/amd64 and linux/arm64.
 
 ## Troubleshooting
 

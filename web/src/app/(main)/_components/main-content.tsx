@@ -35,7 +35,8 @@ function isFullBleed(pathname: string) {
   return normalized.startsWith("/function/tasks/");
 }
 
-const RELEASES_URL = "https://github.com/BaaRai/ARTEX/releases";
+// This fork's releases (built and signed by its own release workflow), like server/update_check.go.
+const RELEASES_URL = "https://github.com/ErnstBecker/ARTEX/releases";
 const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
 
 export function MainContent({ children }: { children: ReactNode }) {

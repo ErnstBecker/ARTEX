@@ -9,14 +9,15 @@
 # Bump DEBIAN_SNAPSHOT and the versions together (docs/docker-supply-chain.md,
 # "Bumping the Debian snapshot"); apt-get fails if a pinned version is not in the
 # snapshot.
-ARG DEBIAN_SNAPSHOT=20261205T000000Z
+ARG DEBIAN_SNAPSHOT=20261207T000000Z
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG DEBIAN_SNAPSHOT
 # dnsmasq-base is the daemon without the service scripts; iproute2 provides `ip`
 # for selftest.sh (busybox supplied it on Alpine).
 RUN --mount=type=bind,source=apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
     sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
       bash=5.2.15-2+b13 \
       dnsmasq-base=2.90-4~deb12u2 \
       iptables=1.8.9-2 \

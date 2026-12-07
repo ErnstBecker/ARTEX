@@ -114,7 +114,7 @@ TLS only, the version can change and nothing is checked.
 | 2 ✅ | apt/apk from a fixed-date snapshot; Node signature check; check script in CI | low |
 | 3+4 ✅ | Merged. Toolbox moved from the panel to the worker (same pins); bbot and Playwright out of every image; Chromium only in the panel, pinned by sha256; dynamic installers are check failures; Ghidra overlay removed; compose `image:` rule; end-to-end task test before and after | high |
 | 4b (next) | Bring back, **in the worker**: Playwright (`docker/playwright/` lockfile with `npm ci`, Node from the signed `node-fetch` stage, the pinned Chromium instead of `playwright install`) and bbot (selected modules only, every module dependency hashed, no `--install-all-deps`) | medium |
-| 5 | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry; recreate `docker-compose.ghcr.yml` pointing at those images by digest (and teach the `compose-image` rule to accept them) | low |
+| 5 (in progress) | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry; recreate `docker-compose.ghcr.yml` pointing at those images by digest (and teach the `compose-image` rule to accept them) | low |
 | 6 | Move every image from Debian 12 bookworm to Debian 13 trixie (see below) | medium |
 
 ### Future task: Debian 13 trixie (phase 6, after phase 5)
@@ -380,6 +380,352 @@ and their `artex-task-*` networks at teardown; and the base compose file binds
 `./data` and `./keys` relative to itself, so the script keeps all state in
 `OUTDIR/state` instead. The results above were reproduced with the in-repo script.
 
+### Phase 5: our own CI (in progress)
+
+Goal: every image we run is built, scanned and signed by our own workflows.
+
+**Step 0, integration (2026-12-06).** The fork `ErnstBecker/ARTEX` is `origin`;
+`upstream` is BaaRai/ARTEX, fetch only (push URL `DISABLED`). `hardening/docker-phase-1`
+was merged into `main` with a merge commit. The DeepSeek issue/PR triage bot was
+disabled on the fork before anything ran, then removed (`.github/workflows/bot.yml`,
+`.github/scripts/bot.sh`, `scripts/test-bot-context.sh` and their CI/verify lines).
+First CI run on the fork: run 47725605202 on `967f20cf`, all 8 jobs green. Workflows
+only ran on the fork once they were enabled on its Actions page; the push alone did
+not trigger them. Upstream `main` is 41 commits ahead of the fork point; integrating
+those is a separate decision.
+
+**Step 1, CI builds and tests the images.** New `images` job in `ci.yml`, on every
+push to main, pull request and manual run:
+- builds all five images with `docker/bake-action` from `docker-compose.yml` +
+  `docker-compose.egress.yml`, so CI builds exactly what `docker compose build` does
+  (`artex`, `artex-runner`, `artex-worker`, `artex-egress-proxy`, `egress-guard`), with
+  one GitHub Actions cache scope per image (`mode=max`);
+- runs `scripts/check-supply-chain.sh`, then `scripts/e2e/run.sh` against the loaded
+  `artex:local` / `artex-worker:local`, and uploads the results as `e2e-results`.
+
+`scripts/e2e/run.sh` now passes or fails on its own instead of only recording: the
+probe output must reach the model and show every tool in `E2E_EXPECT_TOOLS` (default:
+nuclei, httpx, subfinder, katana, ffuf, dalfox, sqlmap, hydra, hashcat, nmap; phase
+4b adds bbot and Playwright), the Python libraries, uid 10001 and a nuclei engine
+version; a container of this task must have run the worker image; the shared browser
+must answer HTTP 200. Two safety fixes found while testing next to a running ARTEX
+stack: the runner adopts *every* `artex.managed_by=artex-runner` container on the
+daemon (there is no per-stack label), so the script now refuses to start while
+8787/8788 are in use, and its teardown removes only this run's task containers
+(`artex.task=<task id>`) and network (`artex-task-<task id>`), never another stack's.
+Locally the bake built all five images and the checker passed; the e2e ran in CI
+only, because the owner's stack held the ports.
+
+First CI run: PR #1 on the fork, run 47735084240 on `fa374c44`, all 9 jobs green. The
+`images` job took 8.5 min: bake 5 min 52 s with a cold cache, checker OK, e2e 30 s with
+all 16 checks `ok` (Nuclei Engine v3.11.1, httpx v1.12.0, ffuf 2.3.0, sqlmap
+1.9.9#stable, uid 10001, task container `artex-worker:local`, browser HTTP 200),
+results uploaded as artifact `e2e-results`. `docker image ls` on the runner reports
+larger sizes than locally (panel 1.33 GB, worker 2.27 GB, runner 145 MB, egress-proxy
+136 MB, egress-guard 141 MB); the step 2 SBOMs give comparable numbers.
+
+**Step 2, SBOM and vulnerability scan (report-only).** `scripts/scan-images.sh` runs
+syft (`anchore/syft:v1.57.2`) and grype (`anchore/grype:v0.122.1`), both from their
+official images pinned by digest, the same rule as our `FROM` lines, rather than
+actions that download binaries with an install script. Each image is exported with
+`docker save` and syft reads the archive (`docker-archive:`), with `--network none`:
+no scanner container gets the Docker socket (the first version mounted it; changed
+at the owner's request, same package and match counts). Per image: an SPDX SBOM (the
+one to publish), a syft-JSON SBOM that grype scans, grype JSON, and a severity table
+(also written to the CI job summary). The `images` job runs it after the e2e and
+uploads `sbom-and-scan` (30 days). The disk-cleanup step was dropped: the runner had
+87 GB free before it ran. It started report-only; the findings below were shown to the
+owner before choosing a threshold.
+
+Findings on 2026-12-06, report-only (local images from this branch, grype DB of that day; one row
+per vulnerability and package):
+
+| Image | Packages | Critical | High | Medium | Low | Negligible | Unknown | with a fix |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `artex` (panel) | 289 | 5 | 120 | 240 | 34 | 183 | 26 | 31 |
+| `artex-worker` | 1243 | 149 | 1063 | 1286 | 150 | 1055 | 34 | 184 |
+| `artex-runner` | 110 | 18 | 111 | 139 | 19 | 109 | 26 | 11 |
+| `artex-egress-proxy` | 95 | 2 | 50 | 102 | 19 | 70 | 2 | 11 |
+| `artex-egress-guard` | 117 | 2 | 76 | 139 | 19 | 98 | 25 | 11 |
+
+What they are:
+- **Debian packages, no fix (most of every row).** Bookworm packages that Debian
+  marks `not-fixed` or `wont-fix` (no DSA: minor, disputed, or left for the next
+  release). No version we can pin removes them; the trixie move (phase 6) is what
+  reduces them. Example: the runner's 18 Critical are curl/libcurl4 (16) and libc (2),
+  all `wont-fix`.
+- **Debian packages, fixed in our own snapshot (all five images).** `zlib1g`
+  (CVE-2026-85091 High, CVE-2026-27171), `libpam*` (CVE-2025-6020 High,
+  CVE-2024-22365) and `libzstd1`: the fixed versions (`deb12u1`/`deb12u3`, from
+  `bookworm-security`) are in snapshot `20261205T000000Z`, but the images keep the
+  base image's older copies because nothing upgrades them. 6 packages upgradable.
+- **Worker: prebuilt Go tools (114 Critical/High with a fix).** The release binaries of
+  nuclei, httpx, subfinder, katana, ffuf and dalfox were built by their projects with
+  Go 1.26.0, 1.26.5 and 1.27.1, and embed `golang.org/x/net` (down to v0.7.0),
+  `pgx` v5.7.2, `brotli`, `klauspost/compress`, `kin-openapi`, `go-jose`, `grpc`,
+  `x/crypto` versions with fixes available. Only new upstream releases, or building
+  the tools from source with our Go, change that.
+- **Panel: Python and pip from the `python:3.12-slim-bookworm` base.** CPython 3.12.16
+  (fixes only in later minor versions) and pip 25.0.1 (6 advisories); the panel never
+  runs pip.
+- **Our own Go binaries (`artex`, runner, egress-proxy): no Go findings** (Go 1.26.11,
+  current modules); govulncheck agrees.
+- **Not seen by the scan:** the pinned Chromium in the panel (an unpacked zip that
+  syft does not identify as a package) and the nuclei templates (data). Their versions
+  are tracked by the Dockerfile pins instead.
+
+**Decided (owner, 2026-12-06): fail on Critical/High that have a fix, in every image,
+except the Go modules inside the worker's prebuilt third-party tools**, and fix the
+Debian packages our snapshot already has, in the same step:
+- every final stage now runs `apt-get upgrade` from the pinned snapshot right after
+  `apt-get update`; still reproducible, since the snapshot is a fixed instant. New
+  checker rule `apt-upgrade`: the final stage of a Dockerfile built on a pulled base
+  must run it after `apt-snapshot.sh` (the old `Dockerfile.runner` fails it at its
+  final `FROM`);
+- `scripts/scan-images.sh` takes `SCAN_FAIL_ON=<severity>` and `SCAN_ONLY_FIXED=1`
+  (CI: `high`, `1`) and reads exemptions from `docker/scan-exempt.txt` (image glob,
+  path glob, artifact type, each with a reason and a way out). Exempt matches are
+  still counted, in their own column; failing matches are listed in the summary;
+- `docker/scan-exempt.txt` lists `go-module` matches in `/usr/local/bin/{nuclei,httpx,
+  subfinder,katana,ffuf,dalfox}` of the worker. Way out: bump those pins when
+  upstream releases with current modules exist, or build them from source.
+  Every line carries the date it was last reviewed (these: 2026-12-06); one older
+  than 60 days (`SCAN_EXEMPT_MAX_AGE_DAYS`) adds a warning block to the job summary
+  and a GitHub annotation, without failing. A line without a valid date stops the
+  scan. Tested with `SCAN_TODAY=2027-02-15`: six warnings, exit 0.
+
+After, same day and grype DB, with the threshold on:
+
+| Image | Critical | High | Medium | with a fix | fails | exempt |
+|---|---:|---:|---:|---:|---:|---:|
+| `artex` (panel) | 5 | 115 | 235 | 20 | 0 | 0 |
+| `artex-worker` | 149 | 1058 | 1281 | 173 | 0 | 114 |
+| `artex-runner` | 18 | 106 | 134 | **0** (was 11) | 0 | 0 |
+| `artex-egress-proxy` | 2 | 45 | 97 | **0** (was 11) | 0 | 0 |
+| `artex-egress-guard` | 2 | 71 | 134 | **0** (was 11) | 0 | 0 |
+
+The panel's 20 remaining fixable findings are Medium (CPython 3.12.16 and pip 25.0.1
+from the base image); the worker's 59 non-exempt fixable ones are Medium too.
+Negative test: the worker scanned with `SCAN_EXEMPT_FILE=/dev/null` exits 1 and lists
+all 114 matches (e.g. `High GO-2026-6610 go-module golang.org/x/net v0.59.0 (fix:
+0.60.0)`). The rebuilt images pass the e2e in CI only (the owner's stack held the ports).
+
+CI with the threshold on: PR #1, run 47741199799 on `f6d3d152`. The `images` job took
+7 min (bake 3 min 31 s on a warm cache, checker OK with `apt-upgrade`, e2e 31 s with
+all 16 checks `ok` on the upgraded images, scan 2 min 18 s with 0 failing matches);
+its scan table is identical to the local one above.
+
+**Step 3, `release.yml`: our images, our signatures.** Rewritten so that everything a
+release ships is built by this workflow from the tagged commit:
+- **Images.** All five, linux/amd64 and linux/arm64, under
+  `ghcr.io/<github.repository_owner, lowercased>/` (the fork: `ghcr.io/ernstbecker/`):
+  `artex` (panel), `artex-runner`, `artex-worker`, `artex-egress-proxy`,
+  `artex-egress-guard`. Order per image, on a `v*` tag:
+  1. build both platforms and push **by digest only** (no tag);
+  2. pull both platform manifests and run `scripts/scan-images.sh` with the CI
+     threshold: the release gate, which also writes the SPDX SBOMs;
+  3. `cosign sign --recursive` (keyless: a Fulcio certificate for this workflow's
+     GitHub OIDC identity, logged in Rekor), index and platform manifests;
+  4. `cosign attest --type spdxjson` of each platform's SBOM;
+  5. `actions/attest-build-provenance` (SLSA provenance, Sigstore-signed) for the
+     index, pushed to the registry;
+  6. `cosign verify` / `cosign verify-attestation` with the exact identity users are
+     told to require, then the version tag (and `latest`, unless the tag is a
+     pre-release such as `v1.2.3-rc.1`), then the anonymous-pull check.
+  An image that fails the scan stays an untagged, unsigned digest that nothing points
+  to. BuildKit's own (unsigned) SBOM/provenance are off, so the index holds only the
+  two platform images. cosign comes from `sigstore/cosign-installer` at v3.1.5, the
+  version whose sha256s are pinned inside the action.
+- **Release assets.** The zips, `SHA256SUMS`, the CycloneDX SBOM of the binary, and
+  new `artex-images.env`: the five signed references by digest
+  (`ARTEX_IMAGE=ghcr.io/ernstbecker/artex@sha256:...`, ...), listed in `SHA256SUMS`,
+  covered by the provenance attestation with the zips, and quoted in the release
+  body. Step 4's install path reads it. Pre-release tags make a GitHub pre-release.
+- **Removed:** publishing to Docker Hub (opt-in through repository variables, unsigned,
+  not our registry) and the upstream `ghcr.io/baarai/*` names.
+- **Changed:** the binaries build with the exact Go version from `go.mod` (1.26.11)
+  instead of the newest 1.26.x.
+- **No shared cache in a release.** Anything that can write the Actions cache (any
+  workflow run on `main`) could otherwise put layers or compiled objects into a
+  release, which would reuse them instead of fetching and verifying everything again.
+  The publishing build has `no-cache: true` (the first draft of this step still had
+  `cache-from`/`cache-to type=gha`, caught in review before any release ran);
+  setup-go has `cache: false` (its default caches GOMODCACHE and GOCACHE, so a
+  poisoned build cache would reach the binaries) and setup-node
+  `package-manager-cache: false` with no `cache:`. Checker rule `release-cache` fails
+  on any `type=gha`, `cache-from`/`cache-to`, `actions/cache`, setup-go without
+  `cache: false`, or setup-node with a cache, in `.github/workflows/release.yml`
+  (`CHECK_RELEASE_WORKFLOW=<file>` checks another file); the previous release.yml
+  fails it six times. CI keeps its caches: it publishes nothing.
+- **Builder images by digest, and no cache restores by the docker actions.** The cache-free
+  dry run (47801736374) still read the Actions cache: `docker/setup-qemu-action` restored
+  `tonistiigi/binfmt:latest` from it (`cache-image` defaults to true), an image run
+  `--privileged` and chosen by tag. Every build, CI and release, also ran BuildKit from
+  the moving tag `moby/buildkit:buildx-stable-1`. Now setup-qemu uses
+  `tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873...` for arm64 only, with
+  `cache-image: false`, and setup-buildx (release and CI) uses
+  `driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138e...` with
+  `cache-binary: false`; both are the digests that ran in that dry run. Checker:
+  `release-cache` also requires those two flags in `release.yml`, and a new rule
+  `builder-image` requires, in every workflow, setup-qemu's `image:` and setup-buildx's
+  BuildKit image pinned by `@sha256`. The previous `release.yml` fails four times, the
+  previous `ci.yml` once.
+- A manual run (`workflow_dispatch`) is a dry run: it builds the binaries and both
+  image platforms and pushes, signs and releases nothing.
+
+Checked locally: actionlint clean (the remaining notes are pre-existing ones in
+`ci.yml`); the gate's path from a platform manifest pulled by digest (an arm64 one too)
+through `docker save` and `scan-images.sh` works, and SBOM file names match what the
+signing step reads. Not yet run on GitHub. First release on the fork: GHCR creates
+new packages **private**, so the anonymous-pull check fails until each of the five
+packages is set to Public (once), then the failed jobs are re-run.
+
+Second dry run (run 47801736374 on `b0c009b7`, no cache): green in 10 min. All five
+binaries, all five images for both platforms (the panel's arm64 build skipped the
+render as designed) and the release job. PR #1's CI on the same commit: green, 9 jobs,
+e2e 16/16, scan 0 failing.
+
+First dry run (run 47791776021 on `7de011d0`, `workflow_dispatch` from the branch, no
+cache): `frontend` and four images (runner, worker, egress-proxy, egress-guard) built
+for both platforms. Two failures, both fixed:
+- `binaries (darwin, amd64)`: the version names the zips and the SBOM, and the branch
+  name `ci/phase-5-images` made them paths (`zip` exit 12; the matrix then cancelled the
+  rest). Upstream only ever dispatched from `main`. Now `ARTEX_RELEASE_VERSION` is the
+  tag on a release and `dryrun-<sha>` on a manual run.
+- the panel's **linux/arm64** build: Chromium's smoke test aborted under QEMU (its GPU
+  and renderer child processes die with `SIGTRAP`, `ptrace: Function not implemented`,
+  then "GPU process isn't usable. Goodbye."). This was the first arm64 build of the
+  phase 3 panel. The `ldd` check (every shared library resolves) still runs for every
+  platform; the headless render runs on native builds only (`TARGETARCH` =
+  `BUILDARCH`) and an emulated build prints that it skipped it. Gap: Chromium has not
+  yet run on real arm64 hardware. GitHub's native arm64 runners for public
+  repositories would close it (and speed up the arm64 builds); not done in this phase.
+
+**FreeRDP and the snapshot bump.** The next CI run (47791676284) failed its scan gate on
+156 matches, all `libfreerdp2-2`/`libwinpr2-2` in the worker (hydra's RDP support):
+Debian published `2.11.7+dfsg1-6~deb12u2` to `bookworm-security` at 2026-12-06 02:43 UTC,
+after our instant, and grype's database learned of it overnight. The threshold did what
+it is for. Fix (owner's decision): `DEBIAN_SNAPSHOT` 20261205T000000Z ->
+**20261207T000000Z**, following section 7 (served: all three suites 200;
+egress-guard's six pins unchanged at the new instant). What moved (`dpkg-query -W`,
+old-snapshot images rebuilt from cache vs new): **two packages, both in the worker**,
+`libfreerdp2-2` and `libwinpr2-2` `deb12u1` -> `deb12u2`; panel, runner, egress-proxy and
+egress-guard unchanged. Checker OK; egress-guard `selftest.sh` pass=10 fail=0; scan with
+the threshold: 0 failing in every image, worker Critical 149 -> 103 and High
+1058 -> 948. The native amd64 panel build still runs the headless render.
+
+**Update check and release link point at the fork.** `server/update_check.go` asked
+`BaaRai/ARTEX`'s latest release and the web UI linked to its Releases page, so users of
+this fork were sent to binaries our workflow did not build. Both now use
+`ErnstBecker/ARTEX` (opt-in check unchanged: `ARTEX_UPDATE_CHECK=1`).
+
+**Step 4, prebuilt images by digest.** The ghcr install path is back, for our images only:
+- `docker-compose.ghcr.yml`: `artex`, `artex-runner` and the build-only `artex-worker`
+  and `artex-egress-proxy` get `build: !reset null` and
+  `image: ${ARTEX_..._IMAGE:?...}`, required variables with no default.
+  `docker-compose.ghcr-egress.yml` does the same for `egress-guard` (separate, because
+  that service exists only with the egress overlay). Values come from the release's
+  `artex-images.env`; without it compose stops ("required variable ARTEX_IMAGE is
+  missing") instead of falling back to a tag or a local build. The runner never pulls,
+  so `--profile build-only pull` fetches the worker and proxy; the runner gets their
+  digests through the same `ARTEX_WORKER_IMAGE`/`ARTEX_EGRESS_PROXY_IMAGE`.
+- `scripts/verify-images.sh [-r OWNER/REPO] [-p] artex-images.env` fails closed unless
+  the file has exactly the five keys, each `ghcr.io/<owner>/<expected name>@sha256:<64
+  hex>`, and `cosign verify` accepts each image for
+  `^https://github\.com/(?i:OWNER/REPO)/\.github/workflows/release\.yml@refs/tags/v[0-9]`
+  and issuer `https://token.actions.githubusercontent.com`; with `gh`, it also requires
+  the provenance attestation (`--signer-workflow` the same file). OWNER/REPO defaults to
+  the checkout's `origin`. Without cosign on PATH it runs cosign's official image
+  (v3.1.5, pinned by digest). Tested: another namespace, a tag instead of a digest, a
+  missing key and an extra line are rejected before any network call; well-formed but
+  unsigned references fail at `cosign verify` (through the container fallback, after a
+  bug where `command -v` found the script's own `cosign` function was fixed with
+  `type -P`). Positive verification needs the first real release.
+- Checker: `compose-image` now treats `build: !reset` as no build, and accepts a pulled
+  image only as postgres by digest or `${ARTEX_..._IMAGE:?...}`. Tested in a scratch
+  repository: both ghcr overlays pass; a tag, a literal digest, a variable with a
+  default and a variable of another name all fail.
+- `docker compose ... config` with a sample `artex-images.env`: all five services use
+  the digests, none has a build section, the runner's `ARTEX_WORKER_IMAGE` is the worker
+  digest.
+- README and INSTALL.md: new INSTALL section "Prebuilt images (ghcr, signed)" (verify,
+  pull by digest, `up`; the manual `cosign verify` and `gh attestation verify` commands;
+  egress and update notes). Option 3 "prebuilt binaries" points at this fork's Releases
+  and `gh attestation verify <zip> --repo ErnstBecker/ARTEX --signer-workflow
+  .../release.yml`; clone URLs and the release/CI/Go badges point at the fork (the
+  license badge is unchanged); `docs/SANDBOX.md` and `.env.example` no longer say Docker
+  installs are always a local build.
+
+**Step 5, keeping the pins fresh (proposal approved 2026-12-07, 7-day cooldown).**
+Two mechanisms, split by what each can update; nothing merges by itself.
+
+| Pin | Where | Updated by |
+|---|---|---|
+| base images by digest (node, golang, debian, python) | 5 Dockerfiles | Dependabot `docker` |
+| postgres by digest | `docker-compose.yml` | Dependabot `docker-compose` |
+| action SHAs | workflows | Dependabot `github-actions` |
+| npm lockfiles | `web/`, `docker/playwright/`, `skills/api-recon/scripts/` | Dependabot `npm` |
+| Go modules | `go.mod` | Dependabot `gomod` |
+| `DEBIAN_SNAPSHOT`, egress-guard's apt versions | 5 Dockerfiles | `pins.yml` |
+| e2e mock's copy of the panel base | `scripts/e2e/override.yml` | `pins.yml` |
+| syft, grype, cosign images (same tag, digest) | `scan-images.sh`, `verify-images.sh` | `pins.yml` |
+| BuildKit, binfmt images | workflows | by hand; `pins.yml` reports a moved digest |
+| worker tools, templates, sqlmap; scanner/builder versions | `Dockerfile.worker`, scripts | by hand; `pins.yml` reports newer releases |
+| Chromium | `Dockerfile` | by hand, with Playwright |
+
+- **Dependabot** (`.github/dependabot.yml`, extended from upstream's docker + actions
+  entries): weekly, one grouped pull request per ecosystem and directory,
+  `cooldown: default-days: 7` everywhere (a release is proposed only after a week in
+  public). Upstream's ignores stay (node major; python minor/major; golang
+  minor/major), plus postgres major. `egress-guard/` added to the docker directories.
+  golang gets its own group: a golang patch release also needs `go.mod`'s go line,
+  and its pull request fails `pin-copies` until both match. Chosen over Renovate: built
+  in, no third-party app with write access, no stored token.
+- **ci.yml reads postgres from `docker-compose.yml`.** The Go test jobs had a copy of
+  the digest; a Dependabot compose bump would have left it stale, and `pins.yml`
+  cannot edit workflow files (a `GITHUB_TOKEN` push may not touch
+  `.github/workflows/`). New job `postgres-image` (sparse checkout of
+  `docker-compose.yml`, fails unless the reference is `postgres:...@sha256:<64 hex>`);
+  `go` and `go-stable` use `${{ needs.postgres-image.outputs.image }}` as their service
+  image. Deviation from the proposal, which had `pins.yml` sync that copy.
+- **`scripts/bump-pins.sh [-s TS] [-r REPORT]`**: moves `DEBIAN_SNAPSHOT` to `-s`
+  (default today 00:00 UTC) once bookworm, bookworm-updates and bookworm-security answer
+  200 there, never backwards and never into the future (snapshot.debian.org answers a
+  future instant with its newest import, which would change on every rebuild);
+  re-resolves egress-guard's exact versions in its pinned base; syncs the e2e mock's
+  python image to the panel's; re-resolves the digest of the syft, grype and cosign tags.
+  Reports, as markdown: BuildKit/binfmt digest drift, newer upstream releases of
+  BuildKit, binfmt, syft, grype, cosign, nuclei, httpx, subfinder, katana, ffuf, dalfox,
+  sqlmap and nuclei-templates, and each scan exemption's age. Tested: no-op today; a
+  later instant today moves all five Dockerfiles; a stale egress-guard version
+  (`dnsmasq-base ...deb12u1`) and a wrong e2e digest are both repaired; a malformed and
+  a future instant are refused. First report: cosign v3.1.6, httpx v1.13.1, katana
+  v1.9.0, dalfox v3.3.0, sqlmap 1.10 and nuclei-templates v10.5.4 are newer than the
+  pins.
+- **`scripts/snapshot-diff.sh TS IMAGE...`**: what a bump moves, without building twice.
+  In each image (built at the current snapshot), as root in a throwaway container, it
+  points apt at `TS` and simulates `apt-get upgrade` (`-s`). Every final stage runs
+  `apt-get upgrade`, so that list is what a rebuild moves. Checked against the real
+  bump above: images built at `20261205T000000Z`, simulated to `20261207T000000Z`, give
+  exactly the two worker packages (`libfreerdp2-2`, `libwinpr2-2` deb12u1 -> deb12u2)
+  and 0 elsewhere, the same as the `dpkg-query` diff of the two builds.
+- **`.github/workflows/pins.yml`**, Mondays 04:23 UTC and manual (`open_pr: false` for a
+  report only). Job `bump` (`contents: read`): runs `bump-pins.sh`; if the snapshot
+  moved, builds HEAD's five images (no cache) in a worktree and adds
+  `snapshot-diff.sh`'s list to the report; runs the checker; uploads the patch and the
+  report; writes both to the job summary. Job `pull-request` (`contents: write`,
+  `pull-requests: write`, `actions: write`; only on `main`): refuses a patch touching
+  `.github/workflows/`, commits it as `github-actions[bot]`, force-pushes
+  `pins/update`, opens or updates its pull request with the report as body, then
+  `gh workflow run ci.yml --ref pins/update` (a `GITHUB_TOKEN` push starts no
+  workflow; the dispatched run's checks attach to the same commit).
+- **Checker `pin-copies`** (full run): `scripts/e2e/override.yml`'s python image equals
+  the panel's runtime base; every `golang:` tag is `go.mod`'s go version; a workflow
+  naming a postgres image names `docker-compose.yml`'s. Tested: each of the three
+  fails on a deliberate mismatch.
+- **`builder-image` covers `pins.yml`** (it sets up buildx with the pinned BuildKit and
+  `cache-binary: false`).
+
 ## 6. Open decisions
 
 - ~~**Ghidra:**~~ **Decided (phase 3): overlay removed.** The Go client and `ghidra_*` tools stay and answer "not configured"; an operator-run sidecar still works through `ARTEX_GHIDRA_URL`.
@@ -394,11 +740,15 @@ and their `artex-task-*` networks at teardown; and the base compose file binds
 ## 7. Bumping the Debian snapshot
 
 The snapshot freezes every apt package at one instant. **Security updates for
-apt packages arrive only when `DEBIAN_SNAPSHOT` is bumped**, and packages already
-in a base image (glibc, openssl, ... of `python:3.12-slim-bookworm`, `debian:bookworm-slim`)
-change only when that image's digest is bumped. Bump both on a schedule
-(e.g. every two weeks) and whenever a Debian security advisory (DSA/DLA) covers a
-package we ship.
+apt packages arrive only when `DEBIAN_SNAPSHOT` is bumped**. Since phase 5 every
+final stage runs `apt-get upgrade` from the snapshot, so a bump also updates the
+packages that came with the base image (glibc, openssl, ... of
+`python:3.12-slim-bookworm`, `debian:bookworm-slim`); before that they changed only
+when the base digest was bumped. `.github/workflows/pins.yml` does steps 1-3 and 5
+every Monday (`scripts/bump-pins.sh`, `scripts/snapshot-diff.sh`) and opens a pull
+request whose ci does step 4; Dependabot bumps the base digests. Bump by hand, with the
+steps below or `scripts/bump-pins.sh -s <instant>`, whenever a Debian security advisory
+(DSA/DLA) covers a package we ship.
 
 1. Pick a UTC instant, format `YYYYMMDDTHHMMSSZ`, and check it is served:
    ```sh

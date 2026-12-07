@@ -54,13 +54,35 @@ jobs:
               - '.github/**'
               - added: '**'
 
+  # The postgres image the Go tests run against, read from docker-compose.yml: one pin,
+  # so a Dependabot bump there is what these tests run (no second copy to keep in step).
+  postgres-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.read.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: docker-compose.yml
+          sparse-checkout-cone-mode: false
+      - id: read
+        run: |
+          img="$(awk '/^  postgres:/ {p = 1; next} p && /^  [^ ]/ {exit} p && /^    image:/ {print $2; exit}' docker-compose.yml)"
+          if ! [[ "$img" =~ ^postgres:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error file=docker-compose.yml::postgres image is not pinned by digest: '$img'"; exit 1
+          fi
+          echo "image=$img" >> "$GITHUB_OUTPUT"
+
   go:
-    needs: changes
+    needs: [changes, postgres-image]
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # same digest as docker-compose.yml
+        image: ${{ needs.postgres-image.outputs.image }} # docker-compose.yml's, by digest
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
@@ -137,13 +159,13 @@ jobs:
   # day it lands. Once the pinned floor is raised, drop continue-on-error and
   # this becomes a required check.
   go-stable:
-    needs: changes
+    needs: [changes, postgres-image]
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     continue-on-error: true
     services:
       postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # same digest as docker-compose.yml
+        image: ${{ needs.postgres-image.outputs.image }} # docker-compose.yml's, by digest
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
@@ -207,8 +229,88 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh scripts/e2e/run.sh scripts/e2e/probe-image.sh
+      - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh scripts/e2e/run.sh scripts/e2e/probe-image.sh scripts/scan-images.sh scripts/verify-images.sh scripts/bump-pins.sh scripts/snapshot-diff.sh
       - run: bash scripts/check-supply-chain.sh
+
+  # Build all five images from the compose files, exactly what `docker compose build`
+  # builds (panel, runner, worker, egress-proxy; egress-guard from the egress overlay),
+  # then run the required-mode e2e against them: a task whose agent runs the toolbox
+  # probe through the real path (runner, egress proxy, worker container) with a
+  # scripted LLM, plus the shared browser (docs/docker-supply-chain.md, phase 5).
+  # Every event: the images depend on most of the tree.
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # Compose requires these to parse; the e2e script sets its own.
+      POSTGRES_PASSWORD: build-only
+      ARTEX_RUNNER_TOKEN: build-only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          # The BuildKit daemon that builds every image, pinned by digest (the action
+          # otherwise pulls the moving tag moby/buildkit:buildx-stable-1). No buildx
+          # binary from the Actions cache either.
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          cache-binary: false
+      - name: Build the images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            docker-compose.yml
+            docker-compose.egress.yml
+          load: true
+          # One cache scope per image: targets sharing a scope overwrite each
+          # other's cache index.
+          set: |
+            artex.cache-from=type=gha,scope=artex
+            artex.cache-to=type=gha,scope=artex,mode=max
+            artex-runner.cache-from=type=gha,scope=artex-runner
+            artex-runner.cache-to=type=gha,scope=artex-runner,mode=max
+            artex-worker.cache-from=type=gha,scope=artex-worker
+            artex-worker.cache-to=type=gha,scope=artex-worker,mode=max
+            artex-egress-proxy.cache-from=type=gha,scope=artex-egress-proxy
+            artex-egress-proxy.cache-to=type=gha,scope=artex-egress-proxy,mode=max
+            egress-guard.cache-from=type=gha,scope=egress-guard
+            egress-guard.cache-to=type=gha,scope=egress-guard,mode=max
+      - name: Built images
+        run: docker image ls --format '{{.Repository}}:{{.Tag}}  {{.ID}}  {{.Size}}' | grep -E '^artex' | sort
+      - run: bash scripts/check-supply-chain.sh
+      - name: e2e (ARTEX_SANDBOX=required, scripted LLM)
+        run: scripts/e2e/run.sh -o "$RUNNER_TEMP/e2e" artex:local artex-worker:local
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-results
+          path: ${{ runner.temp }}/e2e
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: SBOM (syft) and vulnerability scan (grype)
+        # Fails on Critical/High matches that have a fixed version, except those in
+        # docker/scan-exempt.txt (the worker's prebuilt third-party Go tools); every
+        # match is counted in the job summary (docs/docker-supply-chain.md, phase 5).
+        if: ${{ !cancelled() }}
+        env:
+          SCAN_FAIL_ON: high
+          SCAN_ONLY_FIXED: "1"
+        run: >-
+          scripts/scan-images.sh -o "$RUNNER_TEMP/scan"
+          artex:local artex-worker:local artex-runner:local
+          artex-egress-proxy:local artex-egress-guard:local
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sbom-and-scan
+          path: |
+            ${{ runner.temp }}/scan/sbom
+            ${{ runner.temp }}/scan/grype
+            ${{ runner.temp }}/scan/summary.md
+          retention-days: 30
+          if-no-files-found: ignore
 
   web:
     needs: changes

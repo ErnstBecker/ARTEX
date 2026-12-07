@@ -1,18 +1,38 @@
 version: 2
+# Version updates, weekly, one grouped pull request per ecosystem and directory
+# (docs/docker-supply-chain.md, section 7). Every pull request runs the full ci (build,
+# checker, e2e, scan gate); nothing is merged automatically.
+#
+# cooldown: a release is proposed only once it has been public for 7 days, so a
+# compromised release that gets caught and yanked within a week never reaches a pull
+# request. Security updates (for a published advisory) are not delayed by it.
+#
+# What Dependabot cannot update, .github/workflows/pins.yml does: DEBIAN_SNAPSHOT and
+# egress-guard's apt versions, the e2e mock's copy of the panel base, the scanner and
+# builder images.
 updates:
-  # Keep the digest-pinned base images current. Dependabot preserves the tag
-  # (e.g. node:22-bookworm-slim) and bumps the @sha256 digest when the tag moves.
-  # Version jumps are pinned on purpose and ignored: node stays on the runtime
-  # LTS line (major), python stays on the Debian Bookworm interpreter the skills
-  # are built against (minor and major), and the Go image stays aligned with
-  # go.mod and the CI (minor and major). Patch updates and digest refreshes keep
-  # coming through.
+  # Digest-pinned base images. Dependabot keeps the tag (node:22-bookworm-slim) and
+  # bumps the @sha256 digest when the tag moves. Version jumps are pinned on purpose
+  # and ignored: node stays on the runtime LTS line (major), python on the Debian
+  # Bookworm interpreter the skills are built against (minor and major), and the Go
+  # image on go.mod's line (minor and major). A golang patch release also needs go.mod's
+  # go line (the checker's pin-copies rule fails until both match), so it comes in its
+  # own pull request.
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/egress-guard"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(docker)"
+    groups:
+      go-toolchain:
+        patterns: ["golang"]
+      base-images:
+        patterns: ["*"]
     ignore:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
@@ -21,11 +41,77 @@ updates:
       - dependency-name: "golang"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
-  # Keep the SHA-pinned action references current. Dependabot understands the
-  # " # vN.N.N" comment next to a pinned commit and bumps both when a tag moves.
+  # postgres in docker-compose.yml (ci's Go tests read the same reference from it).
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(compose)"
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+
+  # SHA-pinned action references. Dependabot understands the " # vN.N.N" comment next
+  # to a pinned commit and bumps both.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(actions)"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # npm lockfiles: the web UI, the Playwright runtime baked into the worker, and the
+  # api-recon skill's scripts.
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(web)"
+    groups:
+      web:
+        patterns: ["*"]
+  - package-ecosystem: "npm"
+    directory: "/docker/playwright"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(playwright)"
+    groups:
+      playwright:
+        patterns: ["*"]
+  - package-ecosystem: "npm"
+    directory: "/skills/api-recon/scripts"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(skills)"
+    groups:
+      api-recon:
+        patterns: ["*"]
+
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(go)"
+    groups:
+      go-modules:
+        patterns: ["*"]

@@ -1,0 +1,36 @@
+# scripts/e2e/run.sh only: swaps the panel image (PANEL_IMAGE), points the LLM at the
+# scripted mock, enables the shared browser and keeps all state in a per-run
+# directory (E2E_STATE), never in the checkout's ./data or ./keys. Compose merges
+# volumes by target path, so these binds replace the base file's.
+services:
+  artex:
+    image: ${PANEL_IMAGE:?set PANEL_IMAGE}
+    environment:
+      OPENAI_API_KEY: e2e-dummy
+      ARTEX_LLM_PROVIDER: openai
+      ARTEX_LLM_MODEL: mock
+      ARTEX_LLM_BASE_URL: http://llm-mock:8080/v1
+      ARTEX_LLM_STREAM: "false"
+      ARTEX_LLM_PRIVATE_ENDPOINTS: llm-mock:8080
+      ARTEX_SHARED_BROWSER: "true"
+    volumes:
+      - ${E2E_STATE:?}/data:/app/data
+      - ${E2E_STATE:?}/keys:/app/keys
+    depends_on:
+      llm-mock:
+        condition: service_started
+  artex-runner:
+    volumes:
+      - ${E2E_STATE:?}/data/tasks:/app/data/tasks
+      - ${E2E_STATE:?}/data/egress-audit:/app/data/egress-audit
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: ${E2E_STATE:?}/data/tasks
+      ARTEX_HOST_AUDIT_ROOT: ${E2E_STATE:?}/data/egress-audit
+  llm-mock:
+    # Same digest as the panel's runtime base (Dockerfile).
+    image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    command: ["python", "-I", "/mock/mock.py"]
+    volumes:
+      - ${E2E_DIR:?}/mock.py:/mock/mock.py:ro
+      - ${E2E_LOG:?}:/log
+    networks: [default]

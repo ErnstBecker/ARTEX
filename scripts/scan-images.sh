@@ -4,9 +4,11 @@
 #   scripts/scan-images.sh [-o OUTDIR] IMAGE...
 #   scripts/scan-images.sh -o /tmp/scan artex:local artex-worker:local
 #
-# For each image: syft writes an SPDX SBOM (the one we publish) and a syft-JSON SBOM
-# (richer input for grype); grype scans the syft-JSON SBOM. Both tools run from their
-# official images pinned by digest. Results in OUTDIR (default: mktemp):
+# For each image: `docker save` exports it to an archive, syft reads the archive
+# (docker-archive:; the scanner never gets the Docker socket) and writes an SPDX SBOM
+# (the one we publish) and a syft-JSON SBOM (richer input for grype); grype scans the
+# syft-JSON SBOM. Both tools run from their official images pinned by digest, as the
+# calling user, with no network for syft. Results in OUTDIR (default: mktemp):
 #   sbom/<name>.spdx.json  sbom/<name>.syft.json  grype/<name>.json  summary.md
 # where <name> is the image reference with / and : replaced by _.
 #
@@ -32,8 +34,8 @@ shift $((OPTIND - 1))
 [ -n "$out" ] || out="$(mktemp -d "${TMPDIR:-/tmp}/artex-scan.XXXXXX")"
 mkdir -p "$out/sbom" "$out/grype" "$out/grype-db" "$out/tmp"
 out="$(cd "$out" && pwd)"
-# The scanner images have no /tmp writable by a non-root user; syft unpacks each image
-# there, so give it disk rather than a tmpfs.
+# The scanner images have no /tmp writable by a non-root user; the image archives and
+# syft's unpacked layers go there, so give it disk rather than a tmpfs.
 trap 'rm -rf "$out/tmp"' EXIT
 fail_on="${SCAN_FAIL_ON:-}"
 only_fixed="${SCAN_ONLY_FIXED:-0}"
@@ -44,18 +46,17 @@ case "$fail_on" in
   *) echo "SCAN_FAIL_ON must be negligible, low, medium, high or critical: $fail_on" >&2; exit 2 ;;
 esac
 
-sock=/var/run/docker.sock
 uid="$(id -u):$(id -g)"
-# The socket's group, so syft can read local images without running as root.
-sock_gid="$(stat -c %g "$sock")"
 
 for img in "$@"; do
   name="$(printf '%s' "$img" | tr '/:@' '___')"
   echo "== $img"
   docker image inspect "$img" >/dev/null 2>&1 || { echo "image $img not found; build it first" >&2; exit 1; }
-  docker run --rm --user "$uid" --group-add "$sock_gid" -e HOME=/tmp \
-    -v "$out/tmp:/tmp" -v "$sock:$sock" -v "$out/sbom:/out" "$SYFT_IMAGE" \
-    "docker:$img" -q -o "spdx-json=/out/$name.spdx.json" -o "syft-json=/out/$name.syft.json"
+  docker save -o "$out/tmp/$name.tar" "$img"
+  docker run --rm --network none --user "$uid" -e HOME=/tmp \
+    -v "$out/tmp:/tmp" -v "$out/sbom:/out" "$SYFT_IMAGE" \
+    "docker-archive:/tmp/$name.tar" -q -o "spdx-json=/out/$name.spdx.json" -o "syft-json=/out/$name.syft.json"
+  rm -f "$out/tmp/$name.tar"
   docker run --rm --user "$uid" -e HOME=/tmp -e GRYPE_DB_CACHE_DIR=/db \
     -v "$out/tmp:/tmp" -v "$out/grype-db:/db" -v "$out/sbom:/sbom:ro" "$GRYPE_IMAGE" \
     "sbom:/sbom/$name.syft.json" -q -o json > "$out/grype/$name.json"

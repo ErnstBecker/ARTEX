@@ -17,6 +17,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # The release's version: the tag on a release; on a dry run a stand-in without a
+  # slash, because it names files (zips, SBOM) and a branch name like ci/x would turn
+  # them into paths.
+  ARTEX_RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_name || format('dryrun-{0}', github.sha) }}
+
 jobs:
   # ① Frontend static export (once), reused by the cross-compiled platform builds
   frontend:
@@ -66,7 +72,7 @@ jobs:
         env:
           ARTEX_TARGET_OS: ${{ matrix.goos }}
           ARTEX_TARGET_ARCH: ${{ matrix.goarch }}
-          ARTEX_BUILD_VERSION: ${{ github.ref_name }}
+          ARTEX_BUILD_VERSION: ${{ env.ARTEX_RELEASE_VERSION }}
           ARTEX_SKIP_FRONTEND: "1"
           ARTEX_SKIP_NPM_CI: "1"
           # UPX self-extracting ELF binaries crash on some Linux kernels, virtualization
@@ -150,7 +156,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            ARTEX_VERSION=${{ github.ref_name }}
+            ARTEX_VERSION=${{ env.ARTEX_RELEASE_VERSION }}
             ARTEX_REVISION=${{ github.sha }}
           # No tags here: tags are added after the scan and the signature.
           outputs: type=image,name=${{ steps.img.outputs.repo }},push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' }}
@@ -325,7 +331,7 @@ jobs:
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
           SRC: ${{ runner.temp }}/sbom-src
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.ARTEX_RELEASE_VERSION }}
         run: |
           mkdir -p "$SRC/web"
           cp go.mod go.sum "$SRC/"

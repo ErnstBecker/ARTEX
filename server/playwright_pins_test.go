@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,21 +27,27 @@ var playwrightMinimumPins = map[string]string{
 
 func dockerfilePlaywrightPins(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	// The pins live in docker/playwright/package.json (installed with npm ci from its
+	// lockfile); the panel image no longer installs Playwright, so the Dockerfile has
+	// no PLAYWRIGHT_* ARGs (docs/docker-supply-chain.md, phase 3).
+	raw, err := os.ReadFile(filepath.Join("..", "docker", "playwright", "package.json"))
 	if err != nil {
-		t.Fatalf("read Dockerfile: %v", err)
+		t.Fatalf("read docker/playwright/package.json: %v", err)
 	}
-	pins := map[string]string{}
-	re := regexp.MustCompile(`(?m)^ARG (PLAYWRIGHT(?:_MCP|_CLI)?_VERSION)=(\S+)\s*$`)
-	for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
-		if prev, ok := pins[m[1]]; ok && prev != m[2] {
-			t.Fatalf("Dockerfile declares %s twice: %s and %s", m[1], prev, m[2])
-		}
-		pins[m[1]] = m[2]
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(raw, &pkg); err != nil {
+		t.Fatalf("parse docker/playwright/package.json: %v", err)
+	}
+	pins := map[string]string{
+		"PLAYWRIGHT_VERSION":     pkg.Dependencies["playwright"],
+		"PLAYWRIGHT_MCP_VERSION": pkg.Dependencies["@playwright/mcp"],
+		"PLAYWRIGHT_CLI_VERSION": pkg.Dependencies["@playwright/cli"],
 	}
 	for name := range playwrightMinimumPins {
 		if pins[name] == "" {
-			t.Fatalf("Dockerfile has no ARG %s", name)
+			t.Fatalf("docker/playwright/package.json has no pin for %s", name)
 		}
 	}
 	return pins

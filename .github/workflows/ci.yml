@@ -210,6 +210,66 @@ jobs:
       - run: shellcheck -S warning scripts/check-supply-chain.sh scripts/lock-runtime-deps.sh docker/apt-snapshot.sh scripts/e2e/run.sh scripts/e2e/probe-image.sh
       - run: bash scripts/check-supply-chain.sh
 
+  # Build all five images from the compose files, exactly what `docker compose build`
+  # builds (panel, runner, worker, egress-proxy; egress-guard from the egress overlay),
+  # then run the required-mode e2e against them: a task whose agent runs the toolbox
+  # probe through the real path (runner, egress proxy, worker container) with a
+  # scripted LLM, plus the shared browser (docs/docker-supply-chain.md, phase 5).
+  # Every event: the images depend on most of the tree.
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # Compose requires these to parse; the e2e script sets its own.
+      POSTGRES_PASSWORD: build-only
+      ARTEX_RUNNER_TOKEN: build-only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Free disk space
+        # buildx keeps its cache in the builder and --load copies each image into
+        # the Docker store; the panel and worker stages need more than the default
+        # free space. Removes preinstalled SDKs this job does not use.
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build the images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            docker-compose.yml
+            docker-compose.egress.yml
+          load: true
+          # One cache scope per image: targets sharing a scope overwrite each
+          # other's cache index.
+          set: |
+            artex.cache-from=type=gha,scope=artex
+            artex.cache-to=type=gha,scope=artex,mode=max
+            artex-runner.cache-from=type=gha,scope=artex-runner
+            artex-runner.cache-to=type=gha,scope=artex-runner,mode=max
+            artex-worker.cache-from=type=gha,scope=artex-worker
+            artex-worker.cache-to=type=gha,scope=artex-worker,mode=max
+            artex-egress-proxy.cache-from=type=gha,scope=artex-egress-proxy
+            artex-egress-proxy.cache-to=type=gha,scope=artex-egress-proxy,mode=max
+            egress-guard.cache-from=type=gha,scope=egress-guard
+            egress-guard.cache-to=type=gha,scope=egress-guard,mode=max
+      - name: Built images
+        run: docker image ls --format '{{.Repository}}:{{.Tag}}  {{.ID}}  {{.Size}}' | grep -E '^artex' | sort
+      - run: bash scripts/check-supply-chain.sh
+      - name: e2e (ARTEX_SANDBOX=required, scripted LLM)
+        run: scripts/e2e/run.sh -o "$RUNNER_TEMP/e2e" artex:local artex-worker:local
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-results
+          path: ${{ runner.temp }}/e2e
+          retention-days: 14
+          if-no-files-found: ignore
+
   web:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}

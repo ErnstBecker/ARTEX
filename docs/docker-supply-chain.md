@@ -114,7 +114,7 @@ TLS only, the version can change and nothing is checked.
 | 2 ✅ | apt/apk from a fixed-date snapshot; Node signature check; check script in CI | low |
 | 3+4 ✅ | Merged. Toolbox moved from the panel to the worker (same pins); bbot and Playwright out of every image; Chromium only in the panel, pinned by sha256; dynamic installers are check failures; Ghidra overlay removed; compose `image:` rule; end-to-end task test before and after | high |
 | 4b (next) | Bring back, **in the worker**: Playwright (`docker/playwright/` lockfile with `npm ci`, Node from the signed `node-fetch` stage, the pinned Chromium instead of `playwright install`) and bbot (selected modules only, every module dependency hashed, no `--install-all-deps`) | medium |
-| 5 | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry; recreate `docker-compose.ghcr.yml` pointing at those images by digest (and teach the `compose-image` rule to accept them) | low |
+| 5 (in progress) | Fork CI: build, SBOM, scan, signing, publishing to the fork's registry; recreate `docker-compose.ghcr.yml` pointing at those images by digest (and teach the `compose-image` rule to accept them) | low |
 | 6 | Move every image from Debian 12 bookworm to Debian 13 trixie (see below) | medium |
 
 ### Future task: Debian 13 trixie (phase 6, after phase 5)
@@ -379,6 +379,42 @@ so the script refuses to start while runner-managed containers exist and removes
 and their `artex-task-*` networks at teardown; and the base compose file binds
 `./data` and `./keys` relative to itself, so the script keeps all state in
 `OUTDIR/state` instead. The results above were reproduced with the in-repo script.
+
+### Phase 5: our own CI (in progress)
+
+Goal: every image we run is built, scanned and signed by our own workflows.
+
+**Step 0, integration (2026-12-06).** The fork `ErnstBecker/ARTEX` is `origin`;
+`upstream` is BaaRai/ARTEX, fetch only (push URL `DISABLED`). `hardening/docker-phase-1`
+was merged into `main` with a merge commit. The DeepSeek issue/PR triage bot was
+disabled on the fork before anything ran, then removed (`.github/workflows/bot.yml`,
+`.github/scripts/bot.sh`, `scripts/test-bot-context.sh` and their CI/verify lines).
+First CI run on the fork: run 47725605202 on `967f20cf`, all 8 jobs green. Workflows
+only ran on the fork once they were enabled on its Actions page; the push alone did
+not trigger them. Upstream `main` is 41 commits ahead of the fork point; integrating
+those is a separate decision.
+
+**Step 1, CI builds and tests the images.** New `images` job in `ci.yml`, on every
+push to main, pull request and manual run:
+- builds all five images with `docker/bake-action` from `docker-compose.yml` +
+  `docker-compose.egress.yml`, so CI builds exactly what `docker compose build` does
+  (`artex`, `artex-runner`, `artex-worker`, `artex-egress-proxy`, `egress-guard`), with
+  one GitHub Actions cache scope per image (`mode=max`);
+- runs `scripts/check-supply-chain.sh`, then `scripts/e2e/run.sh` against the loaded
+  `artex:local` / `artex-worker:local`, and uploads the results as `e2e-results`.
+
+`scripts/e2e/run.sh` now passes or fails on its own instead of only recording: the
+probe output must reach the model and show every tool in `E2E_EXPECT_TOOLS` (default:
+nuclei, httpx, subfinder, katana, ffuf, dalfox, sqlmap, hydra, hashcat, nmap; phase
+4b adds bbot and Playwright), the Python libraries, uid 10001 and a nuclei engine
+version; a container of this task must have run the worker image; the shared browser
+must answer HTTP 200. Two safety fixes found while testing next to a running ARTEX
+stack: the runner adopts *every* `artex.managed_by=artex-runner` container on the
+daemon (there is no per-stack label), so the script now refuses to start while
+8787/8788 are in use, and its teardown removes only this run's task containers
+(`artex.task=<task id>`) and network (`artex-task-<task id>`), never another stack's.
+Locally the bake built all five images and the checker passed. The e2e result comes
+from the first CI run, because the owner's stack held the ports.
 
 ## 6. Open decisions
 

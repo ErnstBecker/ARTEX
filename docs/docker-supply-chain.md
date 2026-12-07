@@ -413,8 +413,95 @@ stack: the runner adopts *every* `artex.managed_by=artex-runner` container on th
 daemon (there is no per-stack label), so the script now refuses to start while
 8787/8788 are in use, and its teardown removes only this run's task containers
 (`artex.task=<task id>`) and network (`artex-task-<task id>`), never another stack's.
-Locally the bake built all five images and the checker passed. The e2e result comes
-from the first CI run, because the owner's stack held the ports.
+Locally the bake built all five images and the checker passed; the e2e ran in CI
+only, because the owner's stack held the ports.
+
+First CI run: PR #1 on the fork, run 47735084240 on `fa374c44`, all 9 jobs green. The
+`images` job took 8.5 min: bake 5 min 52 s with a cold cache, checker OK, e2e 30 s with
+all 16 checks `ok` (Nuclei Engine v3.11.1, httpx v1.12.0, ffuf 2.3.0, sqlmap
+1.9.9#stable, uid 10001, task container `artex-worker:local`, browser HTTP 200),
+results uploaded as artifact `e2e-results`. `docker image ls` on the runner reports
+larger sizes than locally (panel 1.33 GB, worker 2.27 GB, runner 145 MB, egress-proxy
+136 MB, egress-guard 141 MB); the step 2 SBOMs give comparable numbers.
+
+**Step 2, SBOM and vulnerability scan (report-only).** `scripts/scan-images.sh` runs
+syft (`anchore/syft:v1.57.2`) and grype (`anchore/grype:v0.122.1`), both from their
+official images pinned by digest, the same rule as our `FROM` lines, rather than
+actions that download binaries with an install script. Per image: an SPDX SBOM (the
+one to publish), a syft-JSON SBOM that grype scans, grype JSON, and a severity table
+(also written to the CI job summary). The `images` job runs it after the e2e and
+uploads `sbom-and-scan` (30 days). The disk-cleanup step was dropped: the runner had
+87 GB free before it ran. It started report-only; the findings below were shown to the
+owner before choosing a threshold.
+
+Findings on 2026-12-06, report-only (local images from this branch, grype DB of that day; one row
+per vulnerability and package):
+
+| Image | Packages | Critical | High | Medium | Low | Negligible | Unknown | with a fix |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `artex` (panel) | 289 | 5 | 120 | 240 | 34 | 183 | 26 | 31 |
+| `artex-worker` | 1243 | 149 | 1063 | 1286 | 150 | 1055 | 34 | 184 |
+| `artex-runner` | 110 | 18 | 111 | 139 | 19 | 109 | 26 | 11 |
+| `artex-egress-proxy` | 95 | 2 | 50 | 102 | 19 | 70 | 2 | 11 |
+| `artex-egress-guard` | 117 | 2 | 76 | 139 | 19 | 98 | 25 | 11 |
+
+What they are:
+- **Debian packages, no fix (most of every row).** Bookworm packages that Debian
+  marks `not-fixed` or `wont-fix` (no DSA: minor, disputed, or left for the next
+  release). No version we can pin removes them; the trixie move (phase 6) is what
+  reduces them. Example: the runner's 18 Critical are curl/libcurl4 (16) and libc (2),
+  all `wont-fix`.
+- **Debian packages, fixed in our own snapshot (all five images).** `zlib1g`
+  (CVE-2026-85091 High, CVE-2026-27171), `libpam*` (CVE-2025-6020 High,
+  CVE-2024-22365) and `libzstd1`: the fixed versions (`deb12u1`/`deb12u3`, from
+  `bookworm-security`) are in snapshot `20261205T000000Z`, but the images keep the
+  base image's older copies because nothing upgrades them. 6 packages upgradable.
+- **Worker: prebuilt Go tools (114 Critical/High with a fix).** The release binaries of
+  nuclei, httpx, subfinder, katana, ffuf and dalfox were built by their projects with
+  Go 1.26.0, 1.26.5 and 1.27.1, and embed `golang.org/x/net` (down to v0.7.0),
+  `pgx` v5.7.2, `brotli`, `klauspost/compress`, `kin-openapi`, `go-jose`, `grpc`,
+  `x/crypto` versions with fixes available. Only new upstream releases, or building
+  the tools from source with our Go, change that.
+- **Panel: Python and pip from the `python:3.12-slim-bookworm` base.** CPython 3.12.16
+  (fixes only in later minor versions) and pip 25.0.1 (6 advisories); the panel never
+  runs pip.
+- **Our own Go binaries (`artex`, runner, egress-proxy): no Go findings** (Go 1.26.11,
+  current modules); govulncheck agrees.
+- **Not seen by the scan:** the pinned Chromium in the panel (an unpacked zip that
+  syft does not identify as a package) and the nuclei templates (data). Their versions
+  are tracked by the Dockerfile pins instead.
+
+**Decided (owner, 2026-12-06): fail on Critical/High that have a fix, in every image,
+except the Go modules inside the worker's prebuilt third-party tools**, and fix the
+Debian packages our snapshot already has, in the same step:
+- every final stage now runs `apt-get upgrade` from the pinned snapshot right after
+  `apt-get update`; still reproducible, since the snapshot is a fixed instant. New
+  checker rule `apt-upgrade`: the final stage of a Dockerfile built on a pulled base
+  must run it after `apt-snapshot.sh` (the old `Dockerfile.runner` fails it at its
+  final `FROM`);
+- `scripts/scan-images.sh` takes `SCAN_FAIL_ON=<severity>` and `SCAN_ONLY_FIXED=1`
+  (CI: `high`, `1`) and reads exemptions from `docker/scan-exempt.txt` (image glob,
+  path glob, artifact type, each with a reason and a way out). Exempt matches are
+  still counted, in their own column; failing matches are listed in the summary;
+- `docker/scan-exempt.txt` lists `go-module` matches in `/usr/local/bin/{nuclei,httpx,
+  subfinder,katana,ffuf,dalfox}` of the worker. Way out: bump those pins when
+  upstream releases with current modules exist, or build them from source.
+
+After, same day and grype DB, with the threshold on:
+
+| Image | Critical | High | Medium | with a fix | fails | exempt |
+|---|---:|---:|---:|---:|---:|---:|
+| `artex` (panel) | 5 | 115 | 235 | 20 | 0 | 0 |
+| `artex-worker` | 149 | 1058 | 1281 | 173 | 0 | 114 |
+| `artex-runner` | 18 | 106 | 134 | **0** (was 11) | 0 | 0 |
+| `artex-egress-proxy` | 2 | 45 | 97 | **0** (was 11) | 0 | 0 |
+| `artex-egress-guard` | 2 | 71 | 134 | **0** (was 11) | 0 | 0 |
+
+The panel's 20 remaining fixable findings are Medium (CPython 3.12.16 and pip 25.0.1
+from the base image); the worker's 59 non-exempt fixable ones are Medium too.
+Negative test: the worker scanned with `SCAN_EXEMPT_FILE=/dev/null` exits 1 and lists
+all 114 matches (e.g. `High GO-2026-6610 go-module golang.org/x/net v0.59.0 (fix:
+0.60.0)`). The rebuilt images pass the e2e in CI only (the owner's stack held the ports).
 
 ## 6. Open decisions
 
@@ -430,9 +517,11 @@ from the first CI run, because the owner's stack held the ports.
 ## 7. Bumping the Debian snapshot
 
 The snapshot freezes every apt package at one instant. **Security updates for
-apt packages arrive only when `DEBIAN_SNAPSHOT` is bumped**, and packages already
-in a base image (glibc, openssl, ... of `python:3.12-slim-bookworm`, `debian:bookworm-slim`)
-change only when that image's digest is bumped. Bump both on a schedule
+apt packages arrive only when `DEBIAN_SNAPSHOT` is bumped**. Since phase 5 every
+final stage runs `apt-get upgrade` from the snapshot, so a bump also updates the
+packages that came with the base image (glibc, openssl, ... of
+`python:3.12-slim-bookworm`, `debian:bookworm-slim`); before that they changed only
+when the base digest was bumped. Bump both on a schedule
 (e.g. every two weeks) and whenever a Debian security advisory (DSA/DLA) covers a
 package we ship.
 

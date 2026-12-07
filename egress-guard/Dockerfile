@@ -9,7 +9,7 @@
 # Bump DEBIAN_SNAPSHOT and the versions together (docs/docker-supply-chain.md,
 # "Bumping the Debian snapshot"); apt-get fails if a pinned version is not in the
 # snapshot.
-ARG DEBIAN_SNAPSHOT=20261205T000000Z
+ARG DEBIAN_SNAPSHOT=20261207T000000Z
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG DEBIAN_SNAPSHOT
 # dnsmasq-base is the daemon without the service scripts; iproute2 provides `ip`

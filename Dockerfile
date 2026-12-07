@@ -13,7 +13,7 @@
 # apt resolves against snapshot.debian.org at this instant in every stage that installs
 # Debian packages (docker/apt-snapshot.sh). Bump deliberately: security fixes arrive
 # only when this moves. See docs/docker-supply-chain.md, "Bumping the Debian snapshot".
-ARG DEBIAN_SNAPSHOT=20261205T000000Z
+ARG DEBIAN_SNAPSHOT=20261207T000000Z
 
 # ---------------------------------------------------------------- frontend ---
 # Pinned to the Node 22 line the CI/release workflows use. On the build platform

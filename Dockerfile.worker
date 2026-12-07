@@ -5,7 +5,7 @@
 # apt resolves against snapshot.debian.org at this instant in every stage that installs
 # Debian packages (docker/apt-snapshot.sh). Bump deliberately: security fixes arrive
 # only when this moves. See docs/docker-supply-chain.md, "Bumping the Debian snapshot".
-ARG DEBIAN_SNAPSHOT=20261205T000000Z
+ARG DEBIAN_SNAPSHOT=20261207T000000Z
 
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
 WORKDIR /src

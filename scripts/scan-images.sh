@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# SBOM and vulnerability scan for built images (docs/docker-supply-chain.md, phase 5).
+#
+#   scripts/scan-images.sh [-o OUTDIR] IMAGE...
+#   scripts/scan-images.sh -o /tmp/scan artex:local artex-worker:local
+#
+# For each image: syft writes an SPDX SBOM (the one we publish) and a syft-JSON SBOM
+# (richer input for grype); grype scans the syft-JSON SBOM. Both tools run from their
+# official images pinned by digest. Results in OUTDIR (default: mktemp):
+#   sbom/<name>.spdx.json  sbom/<name>.syft.json  grype/<name>.json  summary.md
+# where <name> is the image reference with / and : replaced by _.
+#
+# Report-only by default: exit 0 whatever is found. SCAN_FAIL_ON=<severity>
+# (negligible|low|medium|high|critical) makes it exit 1 when any image has a match at
+# or above that severity; with SCAN_ONLY_FIXED=1 only matches that have a fixed
+# version count. Matches listed in docker/scan-exempt.txt (SCAN_EXEMPT_FILE) never
+# fail; they are counted separately. CI uses SCAN_FAIL_ON=high SCAN_ONLY_FIXED=1.
+set -euo pipefail
+
+SYFT_IMAGE="anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
+GRYPE_IMAGE="anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c"
+
+out=""
+while getopts "o:" opt; do
+  case "$opt" in
+    o) out="$OPTARG" ;;
+    *) sed -n '3,5p' "$0" >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ "$#" -gt 0 ] || { sed -n '3,5p' "$0" >&2; exit 2; }
+[ -n "$out" ] || out="$(mktemp -d "${TMPDIR:-/tmp}/artex-scan.XXXXXX")"
+mkdir -p "$out/sbom" "$out/grype" "$out/grype-db" "$out/tmp"
+out="$(cd "$out" && pwd)"
+# The scanner images have no /tmp writable by a non-root user; syft unpacks each image
+# there, so give it disk rather than a tmpfs.
+trap 'rm -rf "$out/tmp"' EXIT
+fail_on="${SCAN_FAIL_ON:-}"
+only_fixed="${SCAN_ONLY_FIXED:-0}"
+exempt_file="${SCAN_EXEMPT_FILE:-$(cd "$(dirname "$0")/.." && pwd)/docker/scan-exempt.txt}"
+[ -f "$exempt_file" ] || exempt_file=/dev/null
+case "$fail_on" in
+  ""|negligible|low|medium|high|critical) ;;
+  *) echo "SCAN_FAIL_ON must be negligible, low, medium, high or critical: $fail_on" >&2; exit 2 ;;
+esac
+
+sock=/var/run/docker.sock
+uid="$(id -u):$(id -g)"
+# The socket's group, so syft can read local images without running as root.
+sock_gid="$(stat -c %g "$sock")"
+
+for img in "$@"; do
+  name="$(printf '%s' "$img" | tr '/:@' '___')"
+  echo "== $img"
+  docker image inspect "$img" >/dev/null 2>&1 || { echo "image $img not found; build it first" >&2; exit 1; }
+  docker run --rm --user "$uid" --group-add "$sock_gid" -e HOME=/tmp \
+    -v "$out/tmp:/tmp" -v "$sock:$sock" -v "$out/sbom:/out" "$SYFT_IMAGE" \
+    "docker:$img" -q -o "spdx-json=/out/$name.spdx.json" -o "syft-json=/out/$name.syft.json"
+  docker run --rm --user "$uid" -e HOME=/tmp -e GRYPE_DB_CACHE_DIR=/db \
+    -v "$out/tmp:/tmp" -v "$out/grype-db:/db" -v "$out/sbom:/sbom:ro" "$GRYPE_IMAGE" \
+    "sbom:/sbom/$name.syft.json" -q -o json > "$out/grype/$name.json"
+done
+
+python3 -I - "$out" "$fail_on" "$only_fixed" "$exempt_file" "$@" <<'PY'
+import fnmatch, json, os, sys
+out, fail_on, only_fixed, exempt_file, images = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4], sys.argv[5:]
+order = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
+rank = {s: i for i, s in enumerate(order)}
+limit = rank[fail_on.capitalize()] if fail_on else -1
+exempt = [l.split() for l in open(exempt_file) if l.strip() and not l.lstrip().startswith("#")]
+def is_exempt(img, art):
+    paths = [l["path"] for l in art.get("locations", [])]
+    return any(fnmatch.fnmatch(img, ig) and art["type"] == t and any(fnmatch.fnmatch(p, pg) for p in paths)
+               for ig, pg, t in exempt)
+rule = (f"{fail_on} or above" + (", with a fix" if only_fixed else "")) if fail_on else "none (report-only)"
+lines = [f"Failure threshold: {rule}. Exempt: docker/scan-exempt.txt.", "",
+         "| Image | Packages | " + " | ".join(order) + " | with a fix | fails | exempt |",
+         "|---|---:|" + "---:|" * (len(order) + 3)]
+failing = []
+for img in images:
+    name = img.replace("/", "_").replace(":", "_").replace("@", "_")
+    pkgs = len(json.load(open(f"{out}/sbom/{name}.syft.json"))["artifacts"])
+    seen = {}
+    for m in json.load(open(f"{out}/grype/{name}.json"))["matches"]:
+        # one row per (vulnerability, package, version), as grype's table does
+        v, a = m["vulnerability"], m["artifact"]
+        fix = v.get("fix", {})
+        sev = v.get("severity") or "Unknown"
+        seen[(v["id"], a["name"], a["version"])] = dict(
+            sev=sev if sev in rank else "Unknown", fixed=fix.get("state") == "fixed",
+            fix=",".join(fix.get("versions") or []), exempt=is_exempt(img, a), type=a["type"])
+    count = {s: 0 for s in order}
+    fixed = bad = ex = 0
+    for (vid, pkg, ver), r in sorted(seen.items(), key=lambda kv: rank[kv[1]["sev"]]):
+        count[r["sev"]] += 1
+        fixed += r["fixed"]
+        hit = fail_on and r["sev"] != "Unknown" and rank[r["sev"]] <= limit and (r["fixed"] or not only_fixed)
+        if hit and r["exempt"]:
+            ex += 1
+        elif hit:
+            bad += 1
+            failing.append(f"{img}: {r['sev']} {vid} {r['type']} {pkg} {ver} (fix: {r['fix'] or 'none'})")
+    lines.append(f"| `{img}` | {pkgs} | " + " | ".join(str(count[s]) for s in order) + f" | {fixed} | {bad} | {ex} |")
+summary = "\n".join(lines) + "\n"
+if failing:
+    summary += "\nFailing matches:\n\n" + "\n".join(f"- {f}" for f in failing) + "\n"
+open(f"{out}/summary.md", "w").write(summary)
+print(summary)
+if os.environ.get("GITHUB_STEP_SUMMARY"):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+        f.write("### Vulnerability scan (syft + grype)\n\n" + summary)
+if failing:
+    print(f"scan: {len(failing)} matches at or above the threshold", file=sys.stderr)
+    sys.exit(1)
+PY
+echo "results: $out"

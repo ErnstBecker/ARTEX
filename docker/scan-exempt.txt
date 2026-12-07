@@ -1,0 +1,21 @@
+# Exemptions for the vulnerability scan threshold (scripts/scan-images.sh,
+# docs/docker-supply-chain.md, phase 5 step 2). Exempt findings are still scanned,
+# counted and listed in the summary; they just do not fail the build.
+#
+# Format: IMAGE-GLOB  PATH-GLOB  ARTIFACT-TYPE
+# A grype match is exempt when the image reference matches IMAGE-GLOB, the artifact
+# type equals ARTIFACT-TYPE and one of its locations matches PATH-GLOB.
+#
+# Keep this list short. Every line needs a reason and a way out.
+
+# Prebuilt release binaries of the worker's third-party tools (Dockerfile.worker,
+# tools stage, pinned by sha256). Their embedded Go modules and Go stdlib are
+# whatever the upstream projects built them with; only a new upstream release, or
+# building the tool from source with our Go, changes that. Way out: bump the tool
+# pins when releases with current modules exist, or build from source.
+*artex-worker*  /usr/local/bin/nuclei     go-module
+*artex-worker*  /usr/local/bin/httpx      go-module
+*artex-worker*  /usr/local/bin/subfinder  go-module
+*artex-worker*  /usr/local/bin/katana     go-module
+*artex-worker*  /usr/local/bin/ffuf       go-module
+*artex-worker*  /usr/local/bin/dalfox     go-module

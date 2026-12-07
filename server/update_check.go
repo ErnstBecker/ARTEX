@@ -15,7 +15,9 @@ import (
 // The update check is opt-in: only ARTEX_UPDATE_CHECK=1 (or true/on/yes) lets
 // the backend ask the public GitHub releases API for the latest ARTEX tag.
 // Unset, it makes no request at all and the UI shows no banner.
-const updateCheckURL = "https://api.github.com/repos/BaaRai/ARTEX/releases/latest"
+// It asks this fork, whose releases its own workflow builds and signs; upstream's
+// releases are not built by that workflow (docs/docker-supply-chain.md, phase 5).
+const updateCheckURL = "https://api.github.com/repos/ErnstBecker/ARTEX/releases/latest"
 const updateCheckInterval = 24 * time.Hour
 
 func updateCheckEnabled() bool {

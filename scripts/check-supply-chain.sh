@@ -14,6 +14,9 @@
 #   snapshot-arg  a Dockerfile using apt-snapshot.sh without one global
 #                 ARG DEBIAN_SNAPSHOT=YYYYMMDDTHHMMSSZ
 #   snapshot-copy egress-guard/apt-snapshot.sh differs from docker/apt-snapshot.sh
+#   apt-upgrade   the final stage, built on a pulled base image, does not run
+#                 apt-get upgrade after apt-snapshot.sh: the base image's own packages
+#                 would miss the security fixes the pinned snapshot already has
 #   snapshot-same the Dockerfiles do not all use the same DEBIAN_SNAPSHOT value
 #   dynamic-installer  installers that fetch unpinned code at build time:
 #                 bbot --install-all-deps, `playwright install` (download browsers
@@ -56,12 +59,15 @@ for f in "${files[@]}"; do
     function check(ins,    u, img, n, parts) {
       u = toupper(ins)
       if (u ~ /^FROM[ \t]/) {
-        stage++; snap[stage] = 0
+        stage++; snap[stage] = 0; upg[stage] = 0; pulled[stage] = 0; fromline[stage] = start
         n = split(ins, parts, /[ \t]+/); img = ""
         for (i = 2; i <= n; i++) if (parts[i] !~ /^--/) { img = parts[i]; break }
         if (img == "" ) return
         if (tolower(img) == "scratch" || (img in stages)) { /* fine */ }
-        else if (img !~ /@sha256:[0-9a-f]{64}$/) report("FAIL", "from-digest", "FROM without @sha256 digest: " img)
+        else {
+          pulled[stage] = 1
+          if (img !~ /@sha256:[0-9a-f]{64}$/) report("FAIL", "from-digest", "FROM without @sha256 digest: " img)
+        }
         for (i = 1; i < n; i++) if (toupper(parts[i]) == "AS") stages[parts[i+1]] = 1
         return
       }
@@ -72,6 +78,7 @@ for f in "${files[@]}"; do
       }
       if (u !~ /^RUN[ \t]/) return
       if (ins ~ /apt-snapshot\.sh/) { snap[stage] = 1; usesnap = 1 }
+      if (snap[stage] && ins ~ /apt-get[ \t]+([^;&|]*[ \t])?(upgrade|dist-upgrade)([ \t;]|$)/) upg[stage] = 1
       if (ins ~ /(^|[^a-z-])apt(-get)?[ \t]+([^;&|]*[ \t])?(update|install|upgrade|dist-upgrade)([ \t;]|$)/ && !snap[stage])
         report("FAIL", "apt-snapshot", "apt used before apt-snapshot.sh in this stage: " short(ins))
       if (ins ~ /(^|[^a-z])apk[ \t]+add([ \t]|$)/)
@@ -106,6 +113,10 @@ for f in "${files[@]}"; do
       if (buf != "") check(buf)
       start = 1
       if (usesnap && snapargs != 1) report("FAIL", "snapshot-arg", "expected exactly one global ARG DEBIAN_SNAPSHOT=..., found " snapargs)
+      if (stage > 0 && pulled[stage] && !upg[stage]) {
+        start = fromline[stage]
+        report("FAIL", "apt-upgrade", "final stage does not run apt-get upgrade after apt-snapshot.sh")
+      }
     }
   ' "$f")"
   if [ -n "$out" ]; then

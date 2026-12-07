@@ -21,7 +21,8 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 ARG DEBIAN_SNAPSHOT
 RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
     sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/artex-runner /usr/local/bin/artex-runner
 EXPOSE 8789
 ENTRYPOINT ["/usr/local/bin/artex-runner"]

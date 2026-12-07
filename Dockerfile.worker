@@ -139,6 +139,7 @@ RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh 
     set -eux; \
     sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT"; \
     apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
       nmap openssh-client perl python3 python-is-python3 procps \

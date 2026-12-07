@@ -106,7 +106,8 @@ ARG DEBIAN_SNAPSHOT
 # "chromium"), unchanged.
 RUN --mount=type=bind,source=docker/apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
     sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
       ca-certificates \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 \
       libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 \

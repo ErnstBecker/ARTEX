@@ -16,7 +16,8 @@ ARG DEBIAN_SNAPSHOT
 # for selftest.sh (busybox supplied it on Alpine).
 RUN --mount=type=bind,source=apt-snapshot.sh,target=/tmp/apt-snapshot.sh \
     sh /tmp/apt-snapshot.sh "$DEBIAN_SNAPSHOT" \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
       bash=5.2.15-2+b13 \
       dnsmasq-base=2.90-4~deb12u2 \
       iptables=1.8.9-2 \

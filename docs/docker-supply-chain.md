@@ -656,6 +656,76 @@ this fork were sent to binaries our workflow did not build. Both now use
   license badge is unchanged); `docs/SANDBOX.md` and `.env.example` no longer say Docker
   installs are always a local build.
 
+**Step 5, keeping the pins fresh (proposal approved 2026-12-07, 7-day cooldown).**
+Two mechanisms, split by what each can update; nothing merges by itself.
+
+| Pin | Where | Updated by |
+|---|---|---|
+| base images by digest (node, golang, debian, python) | 5 Dockerfiles | Dependabot `docker` |
+| postgres by digest | `docker-compose.yml` | Dependabot `docker-compose` |
+| action SHAs | workflows | Dependabot `github-actions` |
+| npm lockfiles | `web/`, `docker/playwright/`, `skills/api-recon/scripts/` | Dependabot `npm` |
+| Go modules | `go.mod` | Dependabot `gomod` |
+| `DEBIAN_SNAPSHOT`, egress-guard's apt versions | 5 Dockerfiles | `pins.yml` |
+| e2e mock's copy of the panel base | `scripts/e2e/override.yml` | `pins.yml` |
+| syft, grype, cosign images (same tag, digest) | `scan-images.sh`, `verify-images.sh` | `pins.yml` |
+| BuildKit, binfmt images | workflows | by hand; `pins.yml` reports a moved digest |
+| worker tools, templates, sqlmap; scanner/builder versions | `Dockerfile.worker`, scripts | by hand; `pins.yml` reports newer releases |
+| Chromium | `Dockerfile` | by hand, with Playwright |
+
+- **Dependabot** (`.github/dependabot.yml`, extended from upstream's docker + actions
+  entries): weekly, one grouped pull request per ecosystem and directory,
+  `cooldown: default-days: 7` everywhere (a release is proposed only after a week in
+  public). Upstream's ignores stay (node major; python minor/major; golang
+  minor/major), plus postgres major. `egress-guard/` added to the docker directories.
+  golang gets its own group: a golang patch release also needs `go.mod`'s go line,
+  and its pull request fails `pin-copies` until both match. Chosen over Renovate: built
+  in, no third-party app with write access, no stored token.
+- **ci.yml reads postgres from `docker-compose.yml`.** The Go test jobs had a copy of
+  the digest; a Dependabot compose bump would have left it stale, and `pins.yml`
+  cannot edit workflow files (a `GITHUB_TOKEN` push may not touch
+  `.github/workflows/`). New job `postgres-image` (sparse checkout of
+  `docker-compose.yml`, fails unless the reference is `postgres:...@sha256:<64 hex>`);
+  `go` and `go-stable` use `${{ needs.postgres-image.outputs.image }}` as their service
+  image. Deviation from the proposal, which had `pins.yml` sync that copy.
+- **`scripts/bump-pins.sh [-s TS] [-r REPORT]`**: moves `DEBIAN_SNAPSHOT` to `-s`
+  (default today 00:00 UTC) once bookworm, bookworm-updates and bookworm-security answer
+  200 there, never backwards and never into the future (snapshot.debian.org answers a
+  future instant with its newest import, which would change on every rebuild);
+  re-resolves egress-guard's exact versions in its pinned base; syncs the e2e mock's
+  python image to the panel's; re-resolves the digest of the syft, grype and cosign tags.
+  Reports, as markdown: BuildKit/binfmt digest drift, newer upstream releases of
+  BuildKit, binfmt, syft, grype, cosign, nuclei, httpx, subfinder, katana, ffuf, dalfox,
+  sqlmap and nuclei-templates, and each scan exemption's age. Tested: no-op today; a
+  later instant today moves all five Dockerfiles; a stale egress-guard version
+  (`dnsmasq-base ...deb12u1`) and a wrong e2e digest are both repaired; a malformed and
+  a future instant are refused. First report: cosign v3.1.6, httpx v1.13.1, katana
+  v1.9.0, dalfox v3.3.0, sqlmap 1.10 and nuclei-templates v10.5.4 are newer than the
+  pins.
+- **`scripts/snapshot-diff.sh TS IMAGE...`**: what a bump moves, without building twice.
+  In each image (built at the current snapshot), as root in a throwaway container, it
+  points apt at `TS` and simulates `apt-get upgrade` (`-s`). Every final stage runs
+  `apt-get upgrade`, so that list is what a rebuild moves. Checked against the real
+  bump above: images built at `20261205T000000Z`, simulated to `20261207T000000Z`, give
+  exactly the two worker packages (`libfreerdp2-2`, `libwinpr2-2` deb12u1 -> deb12u2)
+  and 0 elsewhere, the same as the `dpkg-query` diff of the two builds.
+- **`.github/workflows/pins.yml`**, Mondays 04:23 UTC and manual (`open_pr: false` for a
+  report only). Job `bump` (`contents: read`): runs `bump-pins.sh`; if the snapshot
+  moved, builds HEAD's five images (no cache) in a worktree and adds
+  `snapshot-diff.sh`'s list to the report; runs the checker; uploads the patch and the
+  report; writes both to the job summary. Job `pull-request` (`contents: write`,
+  `pull-requests: write`, `actions: write`; only on `main`): refuses a patch touching
+  `.github/workflows/`, commits it as `github-actions[bot]`, force-pushes
+  `pins/update`, opens or updates its pull request with the report as body, then
+  `gh workflow run ci.yml --ref pins/update` (a `GITHUB_TOKEN` push starts no
+  workflow; the dispatched run's checks attach to the same commit).
+- **Checker `pin-copies`** (full run): `scripts/e2e/override.yml`'s python image equals
+  the panel's runtime base; every `golang:` tag is `go.mod`'s go version; a workflow
+  naming a postgres image names `docker-compose.yml`'s. Tested: each of the three
+  fails on a deliberate mismatch.
+- **`builder-image` covers `pins.yml`** (it sets up buildx with the pinned BuildKit and
+  `cache-binary: false`).
+
 ## 6. Open decisions
 
 - ~~**Ghidra:**~~ **Decided (phase 3): overlay removed.** The Go client and `ghidra_*` tools stay and answer "not configured"; an operator-run sidecar still works through `ARTEX_GHIDRA_URL`.
@@ -674,9 +744,11 @@ apt packages arrive only when `DEBIAN_SNAPSHOT` is bumped**. Since phase 5 every
 final stage runs `apt-get upgrade` from the snapshot, so a bump also updates the
 packages that came with the base image (glibc, openssl, ... of
 `python:3.12-slim-bookworm`, `debian:bookworm-slim`); before that they changed only
-when the base digest was bumped. Bump both on a schedule
-(e.g. every two weeks) and whenever a Debian security advisory (DSA/DLA) covers a
-package we ship.
+when the base digest was bumped. `.github/workflows/pins.yml` does steps 1-3 and 5
+every Monday (`scripts/bump-pins.sh`, `scripts/snapshot-diff.sh`) and opens a pull
+request whose ci does step 4; Dependabot bumps the base digests. Bump by hand, with the
+steps below or `scripts/bump-pins.sh -s <instant>`, whenever a Debian security advisory
+(DSA/DLA) covers a package we ship.
 
 1. Pick a UTC instant, format `YYYYMMDDTHHMMSSZ`, and check it is served:
    ```sh
